@@ -1,0 +1,17 @@
+# Credenciales y configuracion privada local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Datos privados y archivos temporales locales
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
