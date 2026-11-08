@@ -85,6 +85,25 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ProfileError):
             validate_profile(q)
 
+    def test_unverified_rule_policies_fail_closed_at_profile_boundary(self):
+        profile=load_profile("DEMO_US_CLASSIC")
+        self.assertEqual(profile["income_tax_policy"],"FIXED")
+        self.assertEqual(profile["building_shortage_policy"],"EXCESS_DEMAND")
+        self.assertEqual(profile["card_payment_order"],"TURN_ORDER_DEMO")
+        for field,invalid in (
+            ("income_tax_policy","UNDOCUMENTED_PERCENT"),
+            ("building_shortage_policy","AUTO_BUY"),
+            ("card_payment_order","RANDOM_CREDITOR"),
+        ):
+            with self.subTest(field=field):
+                changed=copy.deepcopy(profile)
+                changed[field]=invalid
+                with self.assertRaises(ProfileError):
+                    validate_profile(changed)
+        choice=copy.deepcopy(profile)
+        choice["income_tax_policy"]="CHOICE_FIXED_OR_WORTH"
+        self.assertIs(validate_profile(choice),choice)
+
     def test_turn_and_initial_cash_and_single_open_game(self):
         g=self.game(6)
         self.assertEqual(len(g["players"]),6)

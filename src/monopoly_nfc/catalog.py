@@ -150,6 +150,14 @@ def validate_profile(profile: dict) -> dict:
         raise ProfileError("Política de renta desconocida")
     for key in ("auction_start", "auction_step", "mortgage_interest_percent"):
         _integer(profile.get(key), minimum=1)
+    if profile.get("building_shortage_policy","EXCESS_DEMAND") not in (
+            "EXCESS_DEMAND","LAST_PIECE"):
+        raise ProfileError("Política de escasez de edificios desconocida")
+    if profile.get("card_payment_order","TURN_ORDER_DEMO")!="TURN_ORDER_DEMO":
+        raise ProfileError("Orden de pagos de cartas no implementado")
+    if profile.get("income_tax_policy","FIXED") not in (
+            "FIXED","CHOICE_FIXED_OR_WORTH"):
+        raise ProfileError("Política de impuestos desconocida")
     taxes = profile.get("taxes")
     if not isinstance(taxes, dict) or set(taxes) != {"4", "38"}:
         raise ProfileError("Impuestos del tablero incompletos")

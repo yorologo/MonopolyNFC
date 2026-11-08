@@ -520,7 +520,7 @@ def run():
             cdp.click('[data-cmd=building-request][data-pos="6"]')
             eventually(lambda:cdp.eval(
                 'Boolean(document.querySelector("[data-cmd=resolve-building-shortage]"))'
-                ' && document.body.innerText.includes("Abrir subasta entre solicitantes")'),
+                ' && document.body.innerText.includes("Abrir subasta por demanda superior al inventario")'),
                 "solicitudes competidoras")
             cdp.click('[data-cmd=resolve-building-shortage]')
             eventually(lambda:cdp.eval(
@@ -551,6 +551,91 @@ def run():
             assert next(p["level"] for p in awarded["properties"] if p["position"]==6)==1
             assert awarded["players"][1]["balance"]==1320,awarded["players"][1]
             print("BUILDING_SHORTAGE_AUCTION_BROWSER_NFC=PASS")
+
+            # Una carta de cárcel se negocia como ejemplar único sin
+            # crear un título adicional ni saltarse el consentimiento NFC.
+            cdp.click('[data-cmd=physical]')
+            fixture=db_connect(instance)
+            try:
+                fixture.execute("BEGIN IMMEDIATE")
+                fixture.execute("""INSERT INTO game_held_jail_cards
+                  (game_id,deck,card_id,player_id) VALUES (?,?,?,?)""",
+                  (gid,"CHEST","CC-05",p1))
+                fixture.execute("""UPDATE game_players SET held_jail_cards=held_jail_cards+1
+                  WHERE id=?""",(p1,))
+                fixture.commit()
+            finally: fixture.close()
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-tab=properties]"))'),
+                       "UI carta única en propiedades")
+            cdp.eval(fake_reader)
+            cdp.eval("""window.confirm=()=>true;
+                window.prompt=(msg)=>{
+                  if(msg.startsWith("Nombre del comprador"))return "Nueva persona 2";
+                  if(msg.startsWith("Importe acordado"))return "50";
+                  return "ABANDONAR";
+                }""")
+            cdp.click('[data-tab=properties]')
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-cmd=trade-jail-card]"))'),
+                "opción de negociar carta de cárcel")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=trade-jail-card][data-card-id="CC-05"]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
+                "NFC comprador de carta")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.click('[data-cmd=auth-next]')
+            eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
+                .json()["game"]["held_cards"][0]["player_id"]==p2,
+                "transferencia de ejemplar único")
+            held=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert len(held["held_cards"])==1
+            assert [p["held_jail_cards"] for p in held["players"]]==[0,1]
+            assert [p["balance"] for p in held["players"]]==[1590,1270]
+            print("NFC_JAIL_CARD_TRADE_SINGLE_COPY=PASS")
+            cdp.click('[data-cmd=physical]')
+
+            # Política opcional por edición: el DEMO principal sigue fijo.
+            # El fixture cambia únicamente su snapshot de partida temporal.
+            import hashlib
+            fixture=db_connect(instance)
+            try:
+                fixture.execute("BEGIN IMMEDIATE")
+                raw=fixture.execute("SELECT profile_json FROM games WHERE id=?",
+                                    (gid,)).fetchone()["profile_json"]
+                profile=json.loads(raw)
+                profile["income_tax_policy"]="CHOICE_FIXED_OR_WORTH"
+                raw=json.dumps(profile,sort_keys=True,separators=(",",":"),
+                               ensure_ascii=False)
+                digest=hashlib.sha256(raw.encode()).hexdigest()
+                fixture.execute("""UPDATE games SET profile_json=?,profile_sha256=?,
+                     turn_order=0,turn_state='AWAITING_ROLL',extra_roll=0,
+                     consecutive_doubles=0 WHERE id=?""",(raw,digest,gid))
+                fixture.execute("UPDATE game_players SET position=0 WHERE id=?",(p1,))
+                fixture.commit()
+            finally: fixture.close()
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
+                       "impuesto por política aislada")
+            cdp.eval(fake_reader)
+            cdp.fill('#die-a','1')
+            cdp.fill('#die-b','3')
+            cdp.submit('#dice-form')
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-cmd=confirm-move]"))'),
+                "casilla impuesto")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=confirm-move]')
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-cmd=choose-tax]"))'),
+                "elección de impuesto por edición")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=choose-tax][data-choice=FIXED]')
+            eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
+                .json()["game"]["players"][0]["balance"]==1390,
+                "cargo de impuesto fijo correctamente autorizado")
+            print("EDITION_SCOPED_TAX_CHOICE_BROWSER_NFC=PASS")
             if cdp.exceptions:
                 raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")

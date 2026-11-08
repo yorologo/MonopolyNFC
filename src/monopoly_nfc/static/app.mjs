@@ -124,13 +124,20 @@ async function commitAction(action,data,expectedVersion) {
 function cardActor(g,action,data) {
   const currentId=g.players.find(p=>p.turn_order===g.turn_order)?.id;
   if (["CONFIRM_MOVE","BUY","JAIL_PAY","JAIL_CARD","JAIL_ROLL",
-       "CHOOSE_CARD","RENT_DICE"].includes(action)) return currentId;
+       "CHOOSE_CARD","RENT_DICE","CHOOSE_TAX"].includes(action)) return currentId;
   if(["BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"].includes(action)) return data.player_id;
   if(action==="RESOLVE_BUILDING_SHORTAGE" && g.pending?.kind==="BUILDING_SHORTAGE") {
     const requests=Object.keys(g.pending.requests||{});
-    return requests.length===1 ? requests[0] : null;
+    const stock=g.pending.stock??(g.pending.building_kind==="HOTEL"?g.bank.hotels:g.bank.houses);
+    return requests.length<=stock ? (g.pending.request_order?.[0]??requests[0]) : null;
   }
   if(action==="PAY_DEBT")return g.debts.find(d=>d.id===data.debt_id)?.debtor_id;
+  if(action==="TRANSFER_JAIL_CARD")
+    return g.held_cards?.find(c=>c.card_id===data.card_id)?.player_id;
+  if(action==="CONTINUE_CARD"){
+    const id=g.pending?.queue?.[0]?.payer;
+    return g.players.find(p=>p.id===id && p.status==="ACTIVE")?.id??null;
+  }
   if(action==="CLOSE_AUCTION") {
     const auction=g.auctions.find(a=>a.id===g.pending?.auction_id);
     const bidder=g.players.find(p=>p.id===auction?.winning_player_id);
@@ -180,7 +187,7 @@ function requiredScans(g,action,data) {
       "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
       "creditor_nfc_token");
   }
-  if(action==="TRADE") {
+  if(["TRADE","TRANSFER_JAIL_CARD"].includes(action)) {
     const buyer=g.players.find(p=>p.id===data.buyer_id);
     if(!buyer?.card_id)throw new Error("El comprador no tiene tarjeta NFC asignada.");
     scans.push({field:"buyer_nfc_token",kind:"PLAYER",tagId:buyer.card_id,
@@ -197,15 +204,8 @@ function requiredScans(g,action,data) {
       "Tarjeta de "+playerName(g,claim.debtor_id)+" (pago de renta)",
       "debtor_nfc_token");
   }
-  if(action==="CHOOSE_CARD" && g.pending?.kind==="CARD_SELECT") {
-    const card=g.cards?.[g.pending.deck]?.find(c=>c.id===data.card_id);
-    if(card?.effect==="COLLECT_EACH") {
-      g.players.filter(p=>p.status==="ACTIVE"&&p.id!==actor)
-        .forEach(p=>addParticipant(p.id,
-          "Tarjeta de "+p.name+" (paga por carta)",
-          "other_player_tokens",p.id));
-    }
-  }
+  // El cobro multiparte se procesa un pago por acción; cada tarjeta se
+  // solicita cuando corresponda, no todos los tokens por adelantado.
   if(action==="BANKRUPTCY") {
     const debt=g.debts.find(d=>d.id===g.pending?.debt_id);
     const titles=g.properties.filter(p=>p.owner_id===data.player_id);
@@ -390,10 +390,35 @@ function pendingPanel(g) {
           .map(x=>[x.id,x.icon+" "+x.name+(building?
           " · "+g.properties.find(prop=>prop.position===p.building_requests[x.id])?.name:"")]))+'</select>'+
       '<label for="bid-amount">Importe de oferta</label>'+
-      '<input id="bid-amount" name="amount" type="number" min="1" step="1" required value="'+
-      Math.max(1,(auction?.winning_amount||0)+1)+'">'+
+      '<input id="bid-amount" name="amount" type="number" min="'+
+      (building?Math.min(...Object.values(p.building_requests).map(pos=>
+        g.properties.find(prop=>prop.position===pos)?.building_cost||1)):1)+
+      '" step="1" required value="'+
+      Math.max(building?Math.min(...Object.values(p.building_requests).map(pos=>
+        g.properties.find(prop=>prop.position===pos)?.building_cost||1)):1,
+        (auction?.winning_amount||0)+1)+'">'+
       '<button class="primary full" type="submit">Registrar oferta</button></form>'+
       '<div class="button-row"><button class="secondary" data-cmd="close-auction">Cerrar y liquidar</button></div></div>';
+  }
+  if(p.kind==="TAX_CHOICE") {
+    return '<div class="action-box"><h2>Impuesto sobre la renta</h2>'+
+      '<p>Esta edición permite elegir antes de calcular el patrimonio. '+
+      'La decisión no puede revertirse.</p>'+
+      '<div class="button-row"><button class="primary" data-cmd="choose-tax" '+
+      'data-choice="FIXED">Pagar impuesto fijo</button>'+
+      '<button class="secondary" data-cmd="choose-tax" data-choice="PERCENT">'+
+      'Pagar 10% del patrimonio</button></div></div>';
+  }
+  if(p.kind==="CARD_QUEUE") {
+    const item=p.queue?.[0];
+    const payer=g.players.find(x=>x.id===item?.payer);
+    const creditor=g.players.find(x=>x.id===item?.receiver);
+    return '<div class="action-box"><h2>Siguiente pago de carta</h2>'+
+      '<p>'+html(payer?.name||"Jugador eliminado")+' debe entregar '+
+      money(item?.amount)+' a '+html(creditor?.name||"Jugador eliminado")+
+      '. Se procesa un pago por vez; una deuda debe resolverse antes de continuar.</p>'+
+      '<p class="small muted">Restan '+p.queue.length+' pagos por procesar (orden DEMO, no reglamento oficial).</p>'+
+      '<button class="primary full" data-cmd="continue-card">Continuar con el siguiente pago</button></div>';
   }
   if(p.kind==="CARD_SELECT") {
     const cards=g.cards?.[p.deck]||[];
@@ -416,7 +441,9 @@ function pendingPanel(g) {
   }
   if(p.kind==="BUILDING_SHORTAGE") {
     const requests=p.requests||{};
-    const interested=Object.keys(requests);
+    const interested=p.request_order??Object.keys(requests);
+    const stock=p.stock??(p.building_kind==="HOTEL"?g.bank.hotels:g.bank.houses);
+    const contested=interested.length>stock;
     const contenderOptions=[];
     for(const player of g.players.filter(x=>x.status==="ACTIVE"&&
         !Object.prototype.hasOwnProperty.call(requests,x.id))) {
@@ -436,16 +463,16 @@ function pendingPanel(g) {
     }
     return '<div class="action-box"><h2>Última '+
       (p.building_kind==="HOTEL"?"plaza de hotel":"casa disponible")+'</h2>'+
-      '<p>La oferta de edificios es limitada. El banquero debe preguntar '+
-      'si otros propietarios desean comprar esta misma pieza.</p>'+
+      '<p>Disponibles: '+stock+' · Solicitudes: '+interested.length+
+      '. El banquero debe preguntar quiénes quieren comprar antes de adjudicar edificios.</p>'+
       '<p class="small muted">Solicitudes: '+
       interested.map(id=>html(playerName(g,id))+' · '+
         html(g.properties.find(prop=>prop.position===requests[id])?.name)).join("; ")+
       '</p>'+(contenderOptions.length?'<div class="list">'+contenderOptions.join("")+
         '</div>':'<p class="small muted">No hay más construcciones elegibles que solicitar.</p>')+
       '<button class="primary full" data-cmd="resolve-building-shortage">'+
-        (interested.length>1?'Abrir subasta entre solicitantes':
-         'Confirmar que no hay otro comprador')+'</button></div>';
+        (contested?'Abrir subasta por demanda superior al inventario':
+         'Confirmar que no hay más solicitudes')+'</button></div>';
   }
   if(p.kind==="BANK_AUCTION_QUEUE") {
     return '<div class="action-box"><h2>Subastas obligatorias tras quiebra</h2>'+
@@ -606,6 +633,15 @@ function renderProperties() {
     '<p class="muted">Las operaciones se calculan en el servidor, conservando el inventario de 32 casas y 12 hoteles.</p>'+
     pendingPhysical(g)+
     (g.debts.length?'<div class="card warn"><h2>Deudas pendientes</h2>'+debtList(g)+'</div>':"")+
+    (g.held_cards?.length?'<section class="card"><h2>Cartas de cárcel retenidas</h2>'+
+      '<p class="muted small">Una copia física de cada mazo puede negociarse '+
+      'sin duplicarla; ambas partes deben aceptar.</p><div class="list">'+
+      g.held_cards.map(c=>'<div class="property"><div><strong>'+
+        html(c.card_id)+'</strong> · '+html(c.deck)+' · '+html(playerName(g,c.player_id))+
+        ((g.status==="ACTIVE" && (!g.pending||g.pending.kind==="DEBT"))?
+          '<div><button class="secondary" data-cmd="trade-jail-card" data-card-id="'+
+          html(c.card_id)+'">Negociar esta carta</button></div>':"")+
+        '</div></div>').join("")+'</div></section>':"")+
     '<section class="card"><h2>Catálogo de la partida</h2><div class="list">'+props+'</div></section>';
 }
 function renderHistory() {
@@ -904,13 +940,19 @@ document.addEventListener("click",async event=>{
     else if(cmd==="building-request")await run("BUILDING_REQUEST",{
       player_id:button.dataset.player,position:Number(button.dataset.pos)});
     else if(cmd==="resolve-building-shortage"){
-      const requests=Object.keys(server.game?.pending?.requests||{});
-      const confirmation=requests.length>1?"ABRIR SUBASTA":"SIN COMPETENCIA";
-      if(!confirm(requests.length>1?"¿Abrir subasta por escasez de edificios?":
-          "¿Confirmas que ningún otro jugador desea la última pieza?"))return;
+      const pending=server.game?.pending;
+      const requests=Object.keys(pending?.requests||{});
+      const stock=pending?.stock??(pending?.building_kind==="HOTEL"?
+        server.game?.bank.hotels:server.game?.bank.houses);
+      const contested=requests.length>stock;
+      const confirmation=contested?"ABRIR SUBASTA":"SIN COMPETENCIA";
+      if(!confirm(contested?"¿Abrir subasta por demanda superior al inventario?":
+          "¿Confirmas que no existen más solicitudes para las piezas disponibles?"))return;
       await run("RESOLVE_BUILDING_SHORTAGE",{confirmation});
     }
     else if(cmd==="choose-card")await run("CHOOSE_CARD",{card_id:button.dataset.cardId});
+    else if(cmd==="continue-card")await run("CONTINUE_CARD");
+    else if(cmd==="choose-tax")await run("CHOOSE_TAX",{choice:button.dataset.choice});
     else if(cmd==="scan-player") {
       useNfc(async text=>{
         try {
@@ -955,6 +997,23 @@ document.addEventListener("click",async event=>{
       };
       if(cmd==="liquidate-group"&&!confirm("¿Vender TODOS los edificios de este grupo?"))return;
       await run(table[cmd],{position});
+    } else if(cmd==="trade-jail-card") {
+      const held=server.game?.held_cards?.find(c=>c.card_id===button.dataset.cardId);
+      if(!held)throw new Error("La carta ya no está disponible.");
+      const potential=server.game.players.filter(p=>p.status==="ACTIVE"&&p.id!==held.player_id);
+      const selected=window.prompt("Nombre del comprador ("+potential.map(p=>p.name).join(", ")+"):");
+      if(!selected)return;
+      const buyer=potential.find(p=>p.name.toLowerCase()===selected.trim().toLowerCase())?.id;
+      if(!buyer)throw new Error("El comprador no está disponible.");
+      const raw=window.prompt("Importe acordado por la carta ($ Monopoly, 0 si se regala):");
+      if(raw===null)return;
+      if(!/^\d+$/.test(raw.trim()))throw new Error("Introduce un importe entero.");
+      const amount=Number(raw);
+      if(!Number.isSafeInteger(amount))throw new Error("Importe inválido.");
+      if(!confirm("¿Confirman ambas partes la entrega de la carta física "+
+                  held.card_id+" por "+money(amount)+"?"))return;
+      await run("TRANSFER_JAIL_CARD",{card_id:held.card_id,buyer_id:buyer,amount,
+        seller_accepted:true,buyer_accepted:true});
     } else if(cmd==="trade") {
       const position=Number(button.dataset.pos);
       const prop=server.game.properties.find(p=>p.position===position);

@@ -169,18 +169,21 @@ permiso NFC y una etiqueta **vacía y regrabable**. No se utiliza el UID del
 tag como identidad ni se reescribe una propiedad entre partidas.
 
 Para preparar una sola vez las tarjetas J y las etiquetas P, abre **Más**
-antes de iniciar una partida. La reserva es persistente, la escritura se
-confirma por relectura y la preparación de nuevas etiquetas se bloquea durante
-una partida abierta. **Seleccionar y escanear una tarjeta existente sí es
+antes de iniciar una partida o durante el registro (`REGISTERING`).
+La reserva es persistente, la escritura se confirma por relectura y
+la preparación de nuevas etiquetas se bloquea en una partida `ACTIVE` o
+`PAUSED`. **Seleccionar y escanear una tarjeta existente sí es
 posible al registrar participantes de una partida nueva.** Ver
 [guía de prueba NFC](docs/nfc-smoke-test.md).
 
 ## Bancarrota, subastas de piezas y negociaciones (DEMO)
 
-- Cuando el banco dispone de **una sola casa u hotel** y otro propietario
-  puede solicitar esa pieza, comprarla inicia una comprobación de escasez.
-  Desde **Partida**, otros interesados registran su solicitud y el banquero
-  confirma que no hay competencia, o abre una subasta con los solicitantes.
+- Cuando la demanda potencial de casas u hoteles **puede superar las
+  existencias** (no solo al quedar una pieza), se inicia una verificación de
+  solicitudes. Desde **Partida**, otros interesados solicitan la pieza.
+  Si la demanda confirmada excede el inventario, se subastan las unidades
+  disponibles una por una, conservando el orden explícito de solicitudes.
+  Si no hay exceso, el banquero confirma las ventas individuales.
   El pago y el inventario solo cambian al adjudicar la pieza; los títulos
   permanecen con sus dueños. Se reutilizan el libro mayor y las subastas.
 - **Negociar un título hipotecado** está permitido sin construcciones en
@@ -188,11 +191,20 @@ posible al registrar participantes de una partida nueva.** Ver
   y puede optar por liquidar el capital en la misma operación. También se
   admite transferir un título por importe cero con consentimiento de ambas
   partes; el intercambio de múltiples títulos/cartas aún no está modelado.
-- Si un jugador insolvente debe a **acreedores diferentes**, la aplicación
-  rechaza distribuir automáticamente sus bienes y conserva íntegros sus
-  títulos, saldos y obligaciones. Esta situación requiere un procedimiento
-  reglamentario verificado para la edición; no se elige un acreedor arbitrario
-  ni se reporta una partida concluida.
+- Las cartas `PAY_EACH`/`COLLECT_EACH` del DEMO liquidan **un pago a la vez
+  en orden de turno**, documentando cada transferencia, deuda y pago que ya
+  no pueda efectuarse tras una quiebra. Una nueva acción explícita confirma
+  cada pago posterior. Esto **no es una prelación oficial de acreedores**:
+  si una partida heredada tiene deudas paralelas ante distintos acreedores,
+  su liquidación sigue bloqueada, sin pérdidas silenciosas.
+- Las cartas físicas para salir de la cárcel pueden transferirse o venderse
+  entre jugadores con consentimiento, mediante el inventario ya existente.
+  No se duplican ejemplares y en modo NFC se exigen ambas tarjetas J.
+- El catálogo admite `income_tax_policy`: el DEMO sigue en `FIXED` ($200
+  para la casilla 4). Un perfil que indique
+  `CHOICE_FIXED_OR_WORTH` ofrece elegir entre fijo y 10 % del patrimonio;
+  si el resultado no fuera un importe entero, la elección porcentual se
+  bloquea hasta verificar el redondeo de la edición.
 
 Se mantiene el perfil `DEMO_US_CLASSIC` como **DRAFT**. La política de
 impuestos, reclamación de rentas y subastas no se etiqueta como oficial
@@ -226,6 +238,7 @@ subastas y cartas físicas retenidas.
 - [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
 - [Correcciones verificadas tras la auditoría](docs/correcciones_auditoria_2026-11-08.md).
 - [Correcciones de la segunda auditoría](docs/correcciones_segunda_auditoria_2026-11-08.md).
+- [Matriz de conformidad y correcciones recurrentes](docs/matriz_conformidad_demo.md).
 - [Auditoría inicial sin correcciones](docs/auditoria_tres_partidas_2026-11-08.md).
 - [Prueba NFC física](docs/nfc-smoke-test.md).
 

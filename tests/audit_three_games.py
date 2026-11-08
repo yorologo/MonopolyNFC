@@ -207,7 +207,10 @@ class ThreeGameRunner:
                 bidder=max(candidates,key=lambda p:p["balance"])
                 pos=pending["position"]
                 config=next(p for p in self.g["properties"] if p["position"]==pos)
-                amount=min(max(1,config["price"]//2),bidder["balance"]-150)
+                floor=(min(next(x["building_cost"] for x in self.g["properties"]
+                     if x["position"]==v) for v in requests.values())
+                     if requests else max(1,config["price"]//2))
+                amount=min(floor,bidder["balance"]-150)
                 highest=self.g["auctions"][0]["winning_amount"]
                 if amount>highest and amount>0:
                     self.act("BID",player_id=bidder["id"],amount=amount)
@@ -224,11 +227,17 @@ class ThreeGameRunner:
             effect=self.card_effects[(deck,cid)]
             if effect!="JAIL_CARD": self.cards[deck].append(cid)
             self.act("CHOOSE_CARD",card_id=cid)
+        elif kind=="CARD_QUEUE":
+            self.act("CONTINUE_CARD")
+        elif kind=="TAX_CHOICE":
+            self.act("CHOOSE_TAX",choice="FIXED")
         elif kind=="RENT_DICE":
             self.act("RENT_DICE",die_a=self.rng.randint(1,6),die_b=self.rng.randint(1,6))
         elif kind=="BUILDING_SHORTAGE":
             requests=pending["requests"]
-            if len(requests)>1:
+            stock=pending.get("stock",self.g["bank"]["hotels"] if
+                pending["building_kind"]=="HOTEL" else self.g["bank"]["houses"])
+            if len(requests)>stock:
                 self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
             else:
                 candidates=[]

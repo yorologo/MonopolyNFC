@@ -53,6 +53,8 @@ class SimulatedPlayTests(unittest.TestCase):
                         # Incluir cartas de distintos efectos, con semilla reproducible.
                         card=rnd.choice(game["cards"][pending["deck"]])
                         act("CHOOSE_CARD",card_id=card["id"])
+                    elif kind=="CARD_QUEUE":act("CONTINUE_CARD")
+                    elif kind=="TAX_CHOICE":act("CHOOSE_TAX",choice="FIXED")
                     elif kind=="RENT_DICE":
                         act("RENT_DICE",die_a=rnd.randint(1,6),die_b=rnd.randint(1,6))
                     elif kind=="BANK_AUCTION_QUEUE":act("NEXT_BANK_AUCTION")

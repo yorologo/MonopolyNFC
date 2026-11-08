@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+import json
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -320,14 +322,22 @@ class ClassicRegressionTests(unittest.TestCase):
         g=self.start(players=3,cards=True)
         self.act("ROLL",die_a=1,die_b=1)
         self.act("CONFIRM_MOVE",nfc_token=self.tokens[0]["payload"])
-        self.reject("NFC_CARD_REQUIRED","CHOOSE_CARD",card_id="CC-09",
+        self.reject("NFC_CARD_REQUIRED","CHOOSE_CARD",card_id="CC-09")
+        self.act("CHOOSE_CARD",card_id="CC-09",nfc_token=self.tokens[0]["payload"])
+        self.assertEqual([p["balance"] for p in self.game["players"]],
+                         [1500,1500,1500])  # Ninguna J de deudor autorizó todavía el pago.
+        self.reject("NFC_CARD_REQUIRED","CONTINUE_CARD")
+        self.reject("NFC_CARD_MISMATCH","CONTINUE_CARD",
                     nfc_token=self.tokens[0]["payload"])
-        self.act("CHOOSE_CARD",card_id="CC-09",nfc_token=self.tokens[0]["payload"],
-                 other_player_tokens={
-                     g["players"][1]["id"]:self.tokens[1]["payload"],
-                     g["players"][2]["id"]:self.tokens[2]["payload"]})
+        self.act("CONTINUE_CARD",nfc_token=self.tokens[1]["payload"])
+        self.assertEqual([p["balance"] for p in self.game["players"]],
+                         [1510,1490,1500])
+        self.reject("NFC_CARD_MISMATCH","CONTINUE_CARD",
+                    nfc_token=self.tokens[1]["payload"])
+        self.act("CONTINUE_CARD",nfc_token=self.tokens[2]["payload"])
         self.assertEqual([p["balance"] for p in self.game["players"]],
                          [1520,1490,1490])
+        self.assertIsNone(self.game["pending"])
 
     def test_nfc_bankruptcy_requires_creditor_and_title_tags(self):
         deed=self.register_card("PROPERTY",position=3)
@@ -431,23 +441,87 @@ class ClassicRegressionTests(unittest.TestCase):
 
 
 
-    def test_bankruptcy_two_creditors_fails_closed_with_no_state_changes(self):
+    def test_legacy_parallel_creditors_never_lose_debt_on_bankruptcy(self):
+        game=self.start(players=3)
+        debtor=game["players"][0]["id"]
+        self.fixture_spend(debtor,0)
+        conn=connect(self.instance)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for i in (1,2):
+                conn.execute("""INSERT INTO debts
+                    (id,game_id,debtor_id,creditor_id,amount,cause,status,created_at)
+                    VALUES (?,?,?,?,50,?,'OPEN','2026-11-08T00:00:00Z')""",
+                    (f"legacy-debt-{i}",game["id"],debtor,
+                     game["players"][i]["id"],f"legacy:{i}"))
+            conn.execute("""UPDATE games SET pending_json=?,turn_state='BLOCKED'
+                WHERE id=?""", (json.dumps({
+                    "kind":"DEBT","debt_id":"legacy-debt-1"}),game["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        self.game=get_game(game["id"],self.instance)
+        self.reject("MULTIPLE_CREDITORS_UNRESOLVED","BANKRUPTCY",
+                    player_id=debtor,confirmation="QUIEBRA")
+        self.assertEqual(len(self.game["debts"]),2)
+        self.assertEqual(self.game["players"][0]["status"],"ACTIVE")
+        self.assertTrue(all(x["status"]=="OPEN" for x in self.game["debts"]))
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_card_pay_each_sequential_bankruptcy_has_no_parallel_creditors(self):
         g=self.start(players=3)
         debtor=g["players"][0]["id"]
+        creditor1=g["players"][1]["id"]
+        creditor2=g["players"][2]["id"]
         self.fixture_owner(3,debtor)
         self.fixture_spend(debtor,0)
         self.act("ROLL",die_a=3,die_b=4)
         self.act("CONFIRM_MOVE")
         self.act("CHOOSE_CARD",card_id="CH-11")
-        self.assertEqual(len(self.game["debts"]),2)
-        self.assertEqual(len({d["creditor_id"] for d in self.game["debts"]}),2)
-        previous_owner=next(p["owner_id"] for p in self.game["properties"] if p["position"]==3)
-        self.reject("MULTIPLE_CREDITORS_UNRESOLVED","BANKRUPTCY",
-                    player_id=debtor,confirmation="QUIEBRA")
-        self.assertEqual(next(p["owner_id"] for p in self.game["properties"]
-                              if p["position"]==3),previous_owner)
-        self.assertEqual(len(self.game["debts"]),2)
-        self.assertTrue(all(d["status"]=="OPEN" for d in self.game["debts"]))
+        self.assertEqual(self.game["debts"],[])
+        self.assertEqual(self.game["pending"]["kind"],"CARD_QUEUE")
+        self.assertEqual(len(self.game["pending"]["queue"]),2)
+        self.reject("GAME_LOCKED","BANKRUPTCY",player_id=debtor,confirmation="QUIEBRA")
+        self.act("CONTINUE_CARD")
+        self.assertEqual(len(self.game["debts"]),1)
+        self.assertEqual(self.game["debts"][0]["creditor_id"],creditor1)
+        self.assertEqual(len(self.game["pending"]["card_queue"]),1)
+        self.reject("GAME_LOCKED","CONTINUE_CARD")
+        self.act("BANKRUPTCY",player_id=debtor,confirmation="QUIEBRA")
+        self.assertEqual(self.game["players"][0]["status"],"BANKRUPT")
+        self.assertEqual(self.game["pending"]["kind"],"CARD_QUEUE")
+        self.assertEqual(self.game["pending"]["queue"][0]["receiver"],creditor2)
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.act("CONTINUE_CARD")
+        self.assertIsNone(self.game["pending"])
+        # La obligación posterior no se borra silenciosamente como PAID:
+        # se registra explícitamente como no ejecutable por quiebra.
+        self.assertEqual(self.game["players"][2]["balance"],1500)
+        self.assertEqual(self.game["debts"],[])
+        self.assertTrue(any(h["kind"]=="CARD_PAYMENT_SKIPPED" for h in self.game["history"]))
+        self.act("END_TURN")
+        self.assertEqual(self.game["status"],"ACTIVE")
+
+    def test_card_pay_each_partially_paid_then_insolvency(self):
+        g=self.start(players=3)
+        self.fixture_spend(g["players"][0]["id"],60)
+        self.act("ROLL",die_a=3,die_b=4)
+        self.act("CONFIRM_MOVE")
+        self.act("CHOOSE_CARD",card_id="CH-11")
+        self.assertEqual([p["balance"] for p in self.game["players"]],[60,1500,1500])
+        self.assertEqual(self.game["pending"]["kind"],"CARD_QUEUE")
+        self.act("CONTINUE_CARD")
+        self.assertEqual([p["balance"] for p in self.game["players"]],[10,1550,1500])
+        self.assertEqual(self.game["pending"]["kind"],"CARD_QUEUE")
+        self.act("CONTINUE_CARD")
+        self.assertEqual(self.game["pending"]["kind"],"DEBT")
+        self.assertEqual(len(self.game["debts"]),1)
+        self.assertEqual(self.game["debts"][0]["creditor_id"],g["players"][2]["id"])
+        self.act("BANKRUPTCY",player_id=g["players"][0]["id"],confirmation="QUIEBRA")
+        self.assertEqual([p["balance"] for p in self.game["players"]],[0,1550,1510])
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.act("END_TURN")
+        self.assertEqual(self.game["status"],"ACTIVE")
 
     def test_mortgaged_trade_charges_immediate_interest_to_bank(self):
         g=self.start()
@@ -584,6 +658,232 @@ class ClassicRegressionTests(unittest.TestCase):
         self.assertEqual(self.game["bank"]["houses"],0)
         self.assertEqual(next(p["level"] for p in self.game["properties"]
                               if p["position"]==6),1)
+
+
+
+    def set_profile_policy(self, **updates):
+        """Perfil solo del fixture; la app de producción permanece DEMO fija."""
+        db=connect(self.instance)
+        try:
+            row=db.execute("SELECT profile_json FROM games WHERE id=?",
+                           (self.game["id"],)).fetchone()
+            profile=json.loads(row["profile_json"])
+            profile.update(updates)
+            raw=json.dumps(profile,sort_keys=True,separators=(",",":"),
+                           ensure_ascii=False)
+            digest=hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            db.execute("UPDATE games SET profile_json=?,profile_sha256=? WHERE id=?",
+                       (raw,digest,self.game["id"]))
+        finally:db.close()
+        self.game=get_game(self.game["id"],self.instance)
+
+    def many_house_requests_fixture(self):
+        """30 casas ocupadas, 2 en banco y 4 propietarios elegibles."""
+        owners=[p["id"] for p in self.game["players"]]
+        self.assertEqual(len(owners),4)
+        levels=[(1,2,0),(3,1,0)]
+        for pid,group in ((1,(11,13,14)),(2,(16,18,19)),(3,(21,23,24))):
+            levels.extend((pos,3,pid) for pos in group)
+        db=connect(self.instance)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for pos,level,idx in levels:
+                db.execute("""UPDATE game_properties SET owner_id=?,level=?
+                    WHERE game_id=? AND position=?""",
+                    (owners[idx],level,self.game["id"],pos))
+            db.execute("UPDATE games SET houses_bank=2 WHERE id=?",
+                       (self.game["id"],))
+            db.commit()
+        finally:db.close()
+        self.game=get_game(self.game["id"],self.instance)
+        self.assertEqual(self.game["bank"]["houses"],2)
+        return owners,[3,11,16,21]
+
+    def test_shortage_matrix_three_buyers_two_houses(self):
+        self.start(players=4)
+        owners,pos=self.many_house_requests_fixture()
+        self.act("BUY_BUILDING",position=pos[0])
+        self.assertEqual(self.game["pending"]["stock"],2)
+        self.assertEqual(self.game["bank"]["houses"],2)
+        for idx in (1,2):
+            self.act("BUILDING_REQUEST",player_id=owners[idx],position=pos[idx])
+        self.assertEqual(len(self.game["pending"]["requests"]),3)
+        self.reject("CONFIRMATION_REQUIRED","RESOLVE_BUILDING_SHORTAGE",
+                    confirmation="SIN COMPETENCIA")
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.reject("LOW_BID","BID",player_id=owners[1],amount=1)
+        self.reject("BUILDING_REQUEST_REQUIRED","BID",player_id=owners[3],amount=75)
+        self.act("BID",player_id=owners[1],amount=110)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertEqual(next(p for p in self.game["properties"] if p["position"]==11)["level"],4)
+        self.assertEqual(self.game["pending"]["kind"],"AUCTION")
+        self.assertEqual(self.game["pending"]["building_stock"],1)
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.act("BID",player_id=owners[2],amount=140)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertIsNone(self.game["pending"])
+        self.assertEqual(next(p for p in self.game["properties"] if p["position"]==16)["level"],4)
+        self.assertEqual(next(p for p in self.game["properties"] if p["position"]==3)["level"],1)
+        self.assertEqual(self.game["players"][1]["balance"],1390)
+        self.assertEqual(self.game["players"][2]["balance"],1360)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_shortage_matrix_four_buyers_two_houses(self):
+        self.start(players=4)
+        owners,pos=self.many_house_requests_fixture()
+        self.act("BUY_BUILDING",position=pos[0])
+        for idx in (1,2,3):
+            self.act("BUILDING_REQUEST",player_id=owners[idx],position=pos[idx])
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.act("BID",player_id=owners[0],amount=60)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["pending"]["kind"],"AUCTION")
+        self.assertEqual(len(self.game["pending"]["building_requests"]),3)
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.act("BID",player_id=owners[3],amount=180)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p for p in self.game["properties"] if p["position"]==3)["level"],2)
+        self.assertEqual(next(p for p in self.game["properties"] if p["position"]==21)["level"],4)
+        self.assertIsNone(self.game["pending"])
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_shortage_declared_demand_not_more_than_two_pieces(self):
+        self.start(players=4)
+        owners,pos=self.many_house_requests_fixture()
+        self.act("BUY_BUILDING",position=pos[0])
+        self.act("BUILDING_REQUEST",player_id=owners[1],position=pos[1])
+        self.reject("CONFIRMATION_REQUIRED","RESOLVE_BUILDING_SHORTAGE",
+                    confirmation="ABRIR SUBASTA")
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertEqual(self.game["pending"]["kind"],"BUILDING_SHORTAGE")
+        self.assertEqual(list(self.game["pending"]["requests"]),[owners[1]])
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertIsNone(self.game["pending"])
+
+    def test_shortage_no_competition_with_two_pieces(self):
+        self.start(players=4)
+        owners,pos=self.many_house_requests_fixture()
+        self.act("BUY_BUILDING",position=pos[0])
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertIsNone(self.game["pending"])
+
+    def test_shortage_policy_last_piece_retains_old_rule(self):
+        self.start(players=4)
+        self.set_profile_policy(building_shortage_policy="LAST_PIECE")
+        owners,pos=self.many_house_requests_fixture()
+        self.act("BUY_BUILDING",position=pos[0])
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertIsNone(self.game["pending"])
+
+    def test_income_tax_choice_percent_only_in_opted_profile(self):
+        self.start()
+        self.set_profile_policy(income_tax_policy="CHOICE_FIXED_OR_WORTH")
+        self.act("ROLL",die_a=1,die_b=3)
+        self.act("CONFIRM_MOVE")
+        self.assertEqual(self.game["pending"]["kind"],"TAX_CHOICE")
+        self.assertEqual(self.game["players"][0]["balance"],1500)
+        self.reject("INVALID_INPUT","CHOOSE_TAX",choice="HALF")
+        self.act("CHOOSE_TAX",choice="PERCENT")
+        self.assertEqual(self.game["players"][0]["balance"],1350)
+        self.assertIsNone(self.game["pending"])
+        self.assertTrue(any(h["kind"]=="INCOME_TAX_CHOSEN" for h in self.game["history"]))
+
+    def test_income_tax_choice_fixed_and_noninteger_fail_closed(self):
+        self.start()
+        self.set_profile_policy(income_tax_policy="CHOICE_FIXED_OR_WORTH")
+        self.fixture_spend(self.game["players"][0]["id"],1499)
+        self.act("ROLL",die_a=1,die_b=3)
+        self.act("CONFIRM_MOVE")
+        self.reject("TAX_ROUNDING_UNVERIFIED","CHOOSE_TAX",choice="PERCENT")
+        self.act("CHOOSE_TAX",choice="FIXED")
+        self.assertEqual(self.game["players"][0]["balance"],1299)
+        self.assertIsNone(self.game["pending"])
+
+    def test_jail_card_sale_keeps_exactly_one_physical_copy(self):
+        self.start()
+        self.act("ROLL",die_a=1,die_b=1)
+        self.act("CONFIRM_MOVE")
+        self.act("CHOOSE_CARD",card_id="CC-05")
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        p1,p2=self.game["players"]
+        self.assertEqual(len(self.game["held_cards"]),1)
+        initial=[p["balance"] for p in self.game["players"]]
+        self.reject("CONSENT_REQUIRED","TRANSFER_JAIL_CARD",card_id="CC-05",
+                    buyer_id=p2["id"],amount=50,seller_accepted=True)
+        self.act("TRANSFER_JAIL_CARD",card_id="CC-05",buyer_id=p2["id"],
+                 amount=50,seller_accepted=True,buyer_accepted=True)
+        self.assertEqual([p["balance"] for p in self.game["players"]],
+                         [initial[0]+50,initial[1]-50])
+        self.assertEqual(self.game["held_cards"][0]["player_id"],p2["id"])
+        self.assertEqual([p["held_jail_cards"] for p in self.game["players"]],[0,1])
+        self.assertEqual(len(self.game["held_cards"]),1)
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.reject("NOT_FOUND","TRANSFER_JAIL_CARD",card_id="NO-CARD",
+                    buyer_id=p1["id"],amount=1,seller_accepted=True,buyer_accepted=True)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_last_hotel_one_piece_two_eligible_players(self):
+        self.start(players=3)
+        p1,p2,p3=[p["id"] for p in self.game["players"]]
+        db=connect(self.instance)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            levels=[(pos,4,p1) for pos in (1,3)]+[
+                    (pos,4,p2) for pos in (37,39)]+[
+                    (pos,5,p3) for pos in (6,8,9,11,13,14,16,18,19,21,23)]+[
+                    (24,4,p3)]
+            for pos,level,owner in levels:
+                db.execute("""UPDATE game_properties SET owner_id=?,level=?
+                    WHERE game_id=? AND position=?""",
+                    (owner,level,self.game["id"],pos))
+            db.execute("UPDATE games SET houses_bank=12,hotels_bank=1 WHERE id=?",
+                       (self.game["id"],))
+            db.commit()
+        finally:db.close()
+        self.game=get_game(self.game["id"],self.instance)
+        self.assertEqual(self.game["bank"]["hotels"],1)
+        self.act("BUY_BUILDING",position=1)
+        self.assertEqual(self.game["pending"]["kind"],"BUILDING_SHORTAGE")
+        self.assertEqual(self.game["pending"]["building_kind"],"HOTEL")
+        self.act("BUILDING_REQUEST",player_id=p2,position=37)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.reject("LOW_BID","BID",player_id=p2,amount=1)
+        self.act("BID",player_id=p2,amount=220)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["hotels"],0)
+        self.assertEqual(self.game["bank"]["houses"],16)
+        self.assertEqual(next(p["level"] for p in self.game["properties"]
+                              if p["position"]==37),5)
+        self.assertEqual(next(p["level"] for p in self.game["properties"]
+                              if p["position"]==1),4)
+        self.assertEqual(self.game["players"][1]["balance"],1280)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_jail_card_sale_nfc_needs_both_cards(self):
+        self.start(cards=True)
+        self.act("ROLL",die_a=1,die_b=1)
+        self.act("CONFIRM_MOVE",nfc_token=self.tokens[0]["payload"])
+        self.act("CHOOSE_CARD",card_id="CC-05",nfc_token=self.tokens[0]["payload"])
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        props={"card_id":"CC-05","buyer_id":self.game["players"][1]["id"],
+               "amount":0,"seller_accepted":True,"buyer_accepted":True}
+        self.reject("NFC_CARD_REQUIRED","TRANSFER_JAIL_CARD",**props)
+        self.reject("NFC_CARD_REQUIRED","TRANSFER_JAIL_CARD",
+                    **props,nfc_token=self.tokens[0]["payload"])
+        self.reject("NFC_CARD_MISMATCH","TRANSFER_JAIL_CARD",
+                    **props,nfc_token=self.tokens[1]["payload"],
+                    buyer_nfc_token=self.tokens[0]["payload"])
+        self.act("TRANSFER_JAIL_CARD",**props,nfc_token=self.tokens[0]["payload"],
+                 buyer_nfc_token=self.tokens[1]["payload"])
+        self.assertEqual(self.game["held_cards"][0]["player_id"],props["buyer_id"])
 
 
 

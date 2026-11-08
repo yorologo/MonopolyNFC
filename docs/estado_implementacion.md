@@ -110,10 +110,10 @@ contacta un tag NDEF físico: esa evidencia sigue pendiente.
    [especificación v2.0](especificacion_v2.md). Las pruebas automatizadas
    existentes no equivalen a aprobar esa matriz completa.
 3. Resolver contra la edición física las reglas que continúan no verificadas:
-   insolvencia simultánea frente a acreedores distintos (fail-closed sin
-   reparto automático), acuerdos de varios títulos o cartas y variantes
-   específicas de subastas, rentas e impuestos. La DEMO no implementa
-   universalmente todas ellas.
+   distribución entre acreedores concurrentes preexistentes, prelación
+   oficial (el DEMO procesa cartas multiparte por orden de turno), acuerdos
+   compuestos de varios títulos/cartas y variaciones de subastas, rentas
+   e impuestos. La DEMO no implementa universalmente todas ellas.
 4. Completar pruebas de hardware y definir el nivel de confianza NFC
    requerido: la presencia de un token NDEF clonable no constituye
    autenticación criptográfica de la persona ni prueba infalsificable de lectura.
@@ -135,6 +135,18 @@ reglamentario y conserva todas las deudas y propiedades. La UI y la API
 aplican las verificaciones contextuales de tarjetas J y etiquetas P.
 La referencia detallada está en
 [correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
+
+## Matriz de regresión y políticas de edición (0.7.0)
+
+Las obligaciones de cartas a múltiples jugadores se procesan de forma
+secuencial y auditable, sin crear deudas a varios acreedores simultáneamente.
+La demanda de edificios superior al inventario se adjudica mediante
+subastas sucesivas, probadas con 3/2, 4/2, 2/1 y hoteles.
+Las cartas físicas de cárcel pueden negociarse sin duplicación.
+La política fiscal por defecto del DEMO sigue fija; la opción porcentual
+solo aparece en perfiles que la habilitan expresamente y cuya exactitud
+de redondeo pueda verificarse. La lista de pruebas y límites se conserva en
+[matriz de conformidad DEMO](matriz_conformidad_demo.md).
 
 ## Garantías y límites
 

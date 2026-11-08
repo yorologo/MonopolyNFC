@@ -1,0 +1,106 @@
+# Matriz de conformidad DEMO y cierre de causas reincidentes
+
+**Versión de software:** 0.7.0 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
+constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
+
+## Reglas de aceptación
+
+Una suite verde exige tres partidas completas **y** la aprobación de los
+escenarios dirigidos. Finalizar una partida no prueba una regla que nunca se
+ejercitó. Cada grupo de casos verifica estado, propietarios, dinero,
+inventario, errores esperados y persistencia en SQLite independiente.
+
+| Familia | Escenario obligatorio | Evidencia ejecutable | Criterio |
+|---|---|---|---|
+| Deuda | Pago directo con efectivo y libro mayor | `test_debt_flows.py` | PAID, asientos compensados |
+| Deuda | Quiebra con banco, hipotecas y carta retenida | `test_classic_regressions.py` | Títulos al banco, cartas devueltas, ganador si resta 1 |
+| Deuda | Quiebra ante otro jugador e interés hipotecario | `test_classic_regressions.py` | Título transferido, interés al banco/deuda creada si procede |
+| Deuda | Deudas simultáneas heredadas ante distintos acreedores | `test_legacy_parallel_creditors_never_lose_debt_on_bankruptcy` | Se rechaza sin mutar deudas ni activos (fail-closed) |
+| Deuda | `PAY_EACH` entre 3 jugadores, primer pago impagable | `test_card_pay_each_sequential_bankruptcy_has_no_parallel_creditors` | Solo primera deuda OPEN; siguiente pago pendiente, registro explícito de omisión tras la quiebra |
+| Deuda | `PAY_EACH` parcialmente pagada antes de quiebra | `test_card_pay_each_partially_paid_then_insolvency` | Se conservan pagos anteriores, acreedor del siguiente cobro, saldo restante |
+| Deuda | `COLLECT_EACH` multiparte con NFC | `test_nfc_collect_each_card_requires_each_payer_card` | Presentación J del obligado en cada cobro, no todos por adelantado |
+| Escasez | Sin competencia real | `test_shortage_no_competition_with_two_pieces` | Compra a precio del título tras confirmación |
+| Escasez | 2 jugadores / 1 casa | `test_last_house_competition_auction_uses_winners_street` | Única casa subastada al mejor postor |
+| Escasez | 3 jugadores / 2 casas | `test_shortage_matrix_three_buyers_two_houses` | Dos adjudicaciones sucesivas, ningún inventario negativo |
+| Escasez | 4 jugadores / 2 casas | `test_shortage_matrix_four_buyers_two_houses` | Dos subastas sucesivas con rivalidad real |
+| Escasez | 2 solicitudes / 2 casas | `test_shortage_declared_demand_not_more_than_two_pieces` | Dos ventas confirmadas sin subasta ni cambio arbitrario de solicitante |
+| Escasez | Variante por edición `LAST_PIECE` | `test_shortage_policy_last_piece_retains_old_rule` | No se inventa una regla universal |
+| Escasez | 2 jugadores / 1 hotel | `test_last_hotel_one_piece_two_eligible_players` | Hotel único, 4 casas restituidas, pago al banco |
+| Fiscal | Impuesto fijo DEMO | `test_game_engine.py`, simulaciones largas | Casilla 4 cobra $200 sin selección |
+| Fiscal | Política opcional: fijo o 10% | `test_income_tax_choice_*` | Se elige **antes** de calcular patrimonio; sin políticas desconocidas |
+| Fiscal | Redondeo porcentual no documentado | `test_income_tax_choice_fixed_and_noninteger_fail_closed` | `TAX_ROUNDING_UNVERIFIED`; opción fija disponible |
+| Cartas | Carta de cárcel retenida por ejemplar | `test_single_held_jail_card_cannot_duplicate_and_returns_to_its_deck` | Una copia por mazo, se devuelve al reutilizar |
+| Cartas | Venta de carta a otro jugador | `test_jail_card_sale_keeps_exactly_one_physical_copy` | Cambia de dueño una sola vez, cobra y actualiza contadores |
+| Cartas | Transferencia entre tarjetas NFC | `test_jail_card_sale_nfc_needs_both_cards` | Exige ambas J, nunca acepta tarjeta equivocada |
+| Propiedades | Hipotecas y compras entre jugadores | `test_mortgaged_trade_*` | Intereses y capital correctos, transacción atómica |
+| Persistencia | Copia de seguridad y reinicio de servicio | `tests/browser_e2e.py` | Estado SQLite recuperado, sin excepciones JS |
+| Aceptación | 2, 4 y 6 participantes a ganador | `tests/test_complete_games.py` | FINISHED, un vencedor, libro mayor e inventario correctos |
+| UI/NFC | Compra con J+P, intercambio J+J+P y subasta | `tests/browser_e2e.py` | Autorización contextual y saldo correcto |
+| UI/NFC | Carta única negociada e impuesto configurable | `tests/browser_e2e.py` | Doble lectura J y elección verificada en backend |
+
+## Políticas reales y reglas DEMO
+
+**Secuencia de obligaciones de carta.** La elección de carta **no realiza
+ningún cargo al resto de jugadores**: crea la cola y el siguiente pago se
+autoriza en una acción propia con la tarjeta J del pagador. El juego usa
+`card_payment_order=TURN_ORDER_DEMO`: el orden físico de registro/turno
+determina el orden de liquidación de cada obligación individual. El usuario
+debe confirmar continuar tras cada pago; si el obligado quiebra se registra
+expresamente el pago siguiente que no puede ejecutarse. No se generan varias
+deudas simultáneas con distintos destinatarios durante una misma elección de
+carta. Este orden **no** está avalado como prelación oficial de Hasbro. Deudas
+simultáneas preexistentes creadas por versiones antiguas conservan el bloqueo
+`MULTIPLE_CREDITORS_UNRESOLVED`: no se cancelan ni reparten por suposición.
+
+**Escasez.** `building_shortage_policy=EXCESS_DEMAND` registra solicitudes
+antes de vender cuando la cantidad potencial de compradores supera las
+existencias. Se subasta una pieza por vez y se conserva el orden de solicitud
+en un arreglo explícito, no en la ordenación incidental de las claves JSON.
+La variante `LAST_PIECE` sólo se selecciona mediante un perfil que la
+declare. No se descuentan piezas antes de liquidar cada subasta.
+
+**Impuestos.** `income_tax_policy=FIXED` permanece activo en
+`DEMO_US_CLASSIC`, por compatibilidad con las partidas guardadas.
+`CHOICE_FIXED_OR_WORTH` se prueba únicamente sobre un snapshot aislado:
+cobra el importe fijo o el 10% del efectivo, valor impreso de los títulos
+(hipotecados o no) y coste original de construcciones. Si el 10% produce una
+cantidad fraccionaria, el sistema no inventa una regla de redondeo y ofrece
+elegir el monto fijo.
+
+**Cartas de cárcel.** La transferencia reutiliza `game_held_jail_cards`,
+el libro mayor y las dos autorizaciones J. No se agrega otra tabla, se exigen
+ambos consentimientos y se confirma la entrega física.
+
+## Fuentes de autoridad y límites
+
+- [Hasbro — Instrucciones Monopoly (Parker Brothers)](https://www.hasbro.com/common/instruct/Monopoly.pdf):
+  escasez de construcciones, valor patrimonial, impuesto y cartas negociables.
+- [Hasbro — Qué hacer cuando no se puede pagar](https://hasbro-apac-eng.custhelp.com/app/answers/detail/a_id/1132/):
+  levantar fondos, acreedor jugador/banco y transferencias por insolvencia.
+- [SQLite — Transacciones](https://www.sqlite.org/lang_transaction.html):
+  serialización de operaciones mediante `BEGIN IMMEDIATE`.
+- [Documentación Python unittest](https://docs.python.org/3/library/unittest.html):
+  subpruebas parametrizadas y regresiones deterministas.
+
+**Pendiente de validación física:** identificar SKU y revisión de manual,
+cotejar títulos y barajas reales, precisar prelación/insolvencias compartidas,
+verificar redondeos tributarios, escaneo de J/P con Chrome Android y jugar
+partidas físicas. Un token NDEF estático es clonable y no demuestra identidad
+criptográfica. No declarar `OFFICIAL_STRICT` ni `HARDWARE_PASS` sin esas
+pruebas.
+
+## Cómo repetir
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py' -q
+node --test tests/*.test.mjs
+python tests/browser_e2e.py
+python tests/audit_three_games.py instance/audits/audit-0.7.json
+python scripts/manage.py check
+git status -sb
+```
+
+La auditoría larga ejecuta tres partidas **en SQLite temporal**, sin
+modificar la base principal. La auditoría de navegador utiliza **NFC
+simulado** y el backend real sobre otra base temporal.
