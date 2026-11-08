@@ -7,9 +7,9 @@ de nuevo. No se envían al servidor.
 
 ## Procedimiento
 
-1. En el POCO con Termux, abre una sesión persistente de terminal y ejecuta
-   `bash scripts/start_nfc_smoke.sh` desde la raíz del repositorio.
-2. En Chrome del **mismo Android**, abre <http://localhost:8080>.
+1. En el POCO con Termux, inicia la aplicación principal y ejecuta
+   `bash scripts/start_app.sh --port 8080` desde la raíz del repositorio.
+2. En Chrome del **mismo Android**, abre <http://localhost:8080/diagnostics/nfc>.
    Comprueba «Origen seguro: Sí» y «API Web NFC: Disponible». NFC debe estar
    encendido. Si la API no aparece, no se puede certificar compatibilidad.
 3. Con una etiqueta **vacía, NDEF regrabable y exclusiva para esta prueba**,

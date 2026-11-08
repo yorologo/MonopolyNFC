@@ -1,0 +1,1075 @@
+"""Motor transaccional de MonopolyNFC.
+
+Esta versión permite partidas DEMO; no certifica las reglas de ninguna caja física.
+Cada acción se serializa con BEGIN IMMEDIATE y lleva idempotencia y versión.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+from .catalog import ProfileError, load_profile, profile_digest, validate_profile
+from .db import DEFAULT_INSTANCE, DatabaseError, connect
+from .rules import (
+    RuleError, board_space, building_stock, color_positions, compute_rent,
+    nearest, passing_go, plan_build, plan_group_liquidation, prop_by_position,
+    validate_group_levels,
+)
+
+ICONS = ["🚗","🎩","🐈","🚢","🐕","🧵","👢","🚂","🦆","🦖","🐎","🛞"]
+VALID_ACTIONS = {
+    "JOIN", "START", "ROLL", "CONFIRM_MOVE", "END_TURN", "BUY",
+    "OPEN_AUCTION", "BID", "CLOSE_AUCTION", "CLAIM_RENT",
+    "PAY_DEBT", "BUY_BUILDING", "SELL_BUILDING", "LIQUIDATE_GROUP",
+    "MORTGAGE", "UNMORTGAGE", "TRADE", "CHOOSE_CARD",
+    "JAIL_PAY", "JAIL_CARD", "JAIL_ROLL", "BANKRUPTCY",
+    "PAUSE", "RESUME", "ABANDON", "CONFIRM_PHYSICAL",
+}
+TIME_MAX = 999_999_999
+
+
+class GameError(Exception):
+    def __init__(self, code: str, message: str, status: int = 409):
+        self.code = code
+        self.message = message
+        self.status = status
+        super().__init__(message)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _id(prefix: str) -> str:
+    return prefix + secrets.token_hex(12)
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+
+
+def _strict_int(data: dict, name: str, minimum: int = 0, maximum: int = TIME_MAX) -> int:
+    value = data.get(name)
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise GameError("INVALID_INPUT", f"{name} debe ser entero entre {minimum} y {maximum}", 422)
+    return value
+
+
+def _text(data: dict, name: str, limit: int = 60) -> str:
+    value = data.get(name)
+    if not isinstance(value, str) or not (1 <= len(value.strip()) <= limit):
+        raise GameError("INVALID_INPUT", f"{name} es obligatorio (1 a {limit} caracteres)", 422)
+    return value.strip()
+
+
+def _row(conn: sqlite3.Connection, sql: str, args: tuple = ()) -> dict:
+    item = conn.execute(sql, args).fetchone()
+    if item is None:
+        raise GameError("NOT_FOUND", "Elemento solicitado no encontrado", 404)
+    return dict(item)
+
+
+def _game(conn: sqlite3.Connection, game_id: str) -> dict:
+    return _row(conn, "SELECT * FROM games WHERE id=?", (game_id,))
+
+
+def _profile(game: dict) -> dict:
+    raw = game["profile_json"]
+    if hashlib.sha256(raw.encode("utf-8")).hexdigest() != game["profile_sha256"]:
+        raise GameError("PROFILE_INTEGRITY", "El perfil de la partida no coincide con su SHA-256", 503)
+    return json.loads(raw)
+
+
+def _player(conn: sqlite3.Connection, game_id: str, player_id: str) -> dict:
+    player = _row(conn, "SELECT * FROM game_players WHERE game_id=? AND id=?", (game_id, player_id))
+    if player["status"] == "BANKRUPT":
+        raise GameError("PLAYER_BANKRUPT", "Este jugador ya está eliminado")
+    return player
+
+
+def _current(conn: sqlite3.Connection, g: dict) -> dict:
+    return _row(conn, """SELECT * FROM game_players
+        WHERE game_id=? AND turn_order=? AND status='ACTIVE'""",
+        (g["id"], g["turn_order"]))
+
+
+def _properties(conn: sqlite3.Connection, g: dict) -> list[dict]:
+    return [dict(row) for row in conn.execute(
+        "SELECT * FROM game_properties WHERE game_id=? ORDER BY position", (g["id"],))]
+
+
+def _account(conn: sqlite3.Connection, game_id: str, player_id: str | None) -> dict:
+    return _row(conn, "SELECT * FROM accounts WHERE game_id=? AND player_id IS ?",
+                (game_id, player_id))
+
+
+def _event(conn: sqlite3.Connection, g: dict, kind: str,
+           actor: str | None = None, detail: dict | None = None) -> str:
+    eid = _id("ev-")
+    ordinal = conn.execute(
+        "SELECT COALESCE(MAX(ordinal),0)+1 FROM game_events WHERE game_id=?",
+        (g["id"],)).fetchone()[0]
+    conn.execute("""INSERT INTO game_events
+      (id,game_id,ordinal,kind,actor_id,payload_json,created_at)
+      VALUES (?,?,?,?,?,?,?)""",
+      (eid, g["id"], ordinal, kind, actor, _json(detail or {}), _now()))
+    return eid
+
+
+def _physical(conn: sqlite3.Connection, g: dict, event_id: str, instruction: str) -> None:
+    conn.execute("""INSERT INTO physical_actions(id,game_id,event_id,instruction,status,created_at)
+                    VALUES (?,?,?,?,'PENDING',?)""",
+                 (_id("phys-"), g["id"], event_id, instruction, _now()))
+
+
+def _transfer(conn: sqlite3.Connection, g: dict, event_id: str,
+              from_id: str | None, to_id: str | None, amount: int,
+              cause: str, request_key: str) -> None:
+    if type(amount) is not int or amount <= 0:
+        raise GameError("INVALID_AMOUNT", "El importe debe ser positivo", 422)
+    if from_id == to_id:
+        raise GameError("INVALID_PAYMENT", "No se permite pagar a uno mismo", 422)
+    if amount > TIME_MAX:
+        raise GameError("INVALID_AMOUNT", "Importe demasiado alto", 422)
+    origin, destination = (_account(conn, g["id"], from_id),
+                           _account(conn, g["id"], to_id))
+    if origin["kind"] == "PLAYER" and origin["balance"] < amount:
+        raise GameError("INSUFFICIENT_FUNDS", "Fondos insuficientes", 422)
+    tid = _id("tx-")
+    conn.execute("""INSERT INTO transactions
+      (id,game_id,event_id,kind,cause,idempotency_key,created_at)
+      VALUES (?,?,?,?,?,?,?)""",
+      (tid, g["id"], event_id, "TRANSFER", cause, request_key + ":" + cause, _now()))
+    for acc, delta in ((origin, -amount), (destination, amount)):
+        if conn.execute("""UPDATE accounts SET balance=balance+?
+          WHERE id=? AND game_id=? AND (kind='BANK' OR balance+?>=0)""",
+          (delta, acc["id"], g["id"], delta)).rowcount != 1:
+            raise GameError("INSUFFICIENT_FUNDS", "Fondos insuficientes", 422)
+        conn.execute("""INSERT INTO ledger_entries(id,game_id,transaction_id,account_id,delta)
+            VALUES (?,?,?,?,?)""",
+            (_id("le-"), g["id"], tid, acc["id"], delta))
+
+
+def _pending(conn: sqlite3.Connection, g: dict, value: dict | None, state: str = "READY_END") -> None:
+    conn.execute("UPDATE games SET pending_json=?, turn_state=? WHERE id=?",
+                 (_json(value) if value is not None else None, state, g["id"]))
+
+
+def _get_pending(g: dict, kind: str | None = None) -> dict:
+    pending = json.loads(g["pending_json"]) if g["pending_json"] else None
+    if pending is None or kind is not None and pending.get("kind") != kind:
+        raise GameError("GAME_LOCKED", "Debes resolver primero la operación pendiente")
+    return pending
+
+
+def _no_pending(g: dict) -> None:
+    if g["pending_json"]:
+        raise GameError("GAME_LOCKED", "Resuelve la operación pendiente antes de continuar")
+
+
+def _open_debt(conn: sqlite3.Connection, g: dict, player: str, creditor: str | None,
+               amount: int, cause: str, source: str) -> None:
+    debt_id = _id("debt-")
+    conn.execute("""INSERT INTO debts
+      (id,game_id,debtor_id,creditor_id,amount,cause,status,created_at)
+      VALUES (?,?,?,?,?,?,'OPEN',?)""",
+      (debt_id, g["id"], player, creditor, amount, cause, _now()))
+    _pending(conn, g, {"kind": "DEBT", "debt_id": debt_id}, state="BLOCKED")
+    _event(conn, g, "DEBT_CREATED", player,
+           {"debt_id": debt_id, "amount": amount, "source": source})
+
+
+def _charge(conn: sqlite3.Connection, g: dict, payer: str, receiver: str | None,
+            amount: int, cause: str, req: str, source: str) -> bool:
+    if amount == 0:
+        return True
+    if _account(conn, g["id"], payer)["balance"] < amount:
+        _open_debt(conn, g, payer, receiver, amount, cause, source)
+        return False
+    event = _event(conn, g, source, payer, {"amount": amount, "to": receiver})
+    _transfer(conn, g, event, payer, receiver, amount, cause, req)
+    return True
+
+
+def _check_invariants(conn: sqlite3.Connection, g: dict) -> None:
+    """Verificaciones posteriores a cada operación, todavía dentro del commit."""
+    bad = conn.execute("""SELECT COUNT(*) FROM (
+      SELECT transaction_id FROM ledger_entries WHERE game_id=?
+      GROUP BY transaction_id HAVING SUM(delta)<>0
+    )""", (g["id"],)).fetchone()[0]
+    if bad:
+        raise GameError("LEDGER_INTEGRITY", "Hay transferencias que no cuadran", 503)
+    balances = conn.execute("""SELECT a.id FROM accounts a LEFT JOIN
+      (SELECT account_id,SUM(delta) AS total FROM ledger_entries
+       WHERE game_id=? GROUP BY account_id) l ON l.account_id=a.id
+       WHERE a.game_id=? AND a.balance<>COALESCE(l.total,0)""",
+       (g["id"], g["id"])).fetchall()
+    if balances:
+        raise GameError("LEDGER_INTEGRITY", "Los saldos no coinciden con el libro mayor", 503)
+    if conn.execute("""SELECT COUNT(*) FROM game_properties WHERE game_id=?""",
+                    (g["id"],)).fetchone()[0] != 28:
+        raise GameError("PROPERTY_INTEGRITY", "Catálogo de títulos del juego incompleto", 503)
+    game = _game(conn, g["id"])
+    props = _properties(conn, game)
+    houses, hotels = building_stock(props)
+    if houses != game["houses_bank"] or hotels != game["hotels_bank"]:
+        raise GameError("BUILDING_INTEGRITY", "Inventario de casas/hoteles no cuadra", 503)
+    for group in ("BROWN","LIGHT_BLUE","PINK","ORANGE","RED","YELLOW","GREEN","DARK_BLUE"):
+        validate_group_levels(_profile(game), props, group)
+    if conn.execute("""SELECT 1 FROM accounts WHERE game_id=? AND kind='PLAYER' AND balance<0""",
+                    (g["id"],)).fetchone():
+        raise GameError("LEDGER_INTEGRITY", "Saldo de jugador negativo", 503)
+
+
+def _state(conn: sqlite3.Connection, g: dict) -> dict:
+    game = _game(conn, g["id"])
+    profile = _profile(game)
+    players = [dict(row) for row in conn.execute("""SELECT p.id,p.name,p.icon,p.turn_order,p.position,
+        p.in_jail,p.jail_attempts,p.held_jail_cards,p.status,a.balance
+        FROM game_players p JOIN accounts a ON a.player_id=p.id AND a.game_id=p.game_id
+        WHERE p.game_id=? ORDER BY p.turn_order""", (g["id"],))]
+    props = _properties(conn, game)
+    titles = {p["position"]: p for p in profile["properties"]}
+    enriched = [
+        dict(p, name=titles[p["position"]]["name"], type=titles[p["position"]]["type"],
+             price=titles[p["position"]]["price"],
+             group=titles[p["position"]].get("group"),
+             building_cost=titles[p["position"]].get("building_cost"))
+        for p in props
+    ]
+    pending = json.loads(game["pending_json"]) if game["pending_json"] else None
+    claims = [dict(row) for row in conn.execute("""SELECT * FROM rent_claims
+        WHERE game_id=? AND status='CLAIMABLE' ORDER BY rowid""", (g["id"],))]
+    debts = [dict(row) for row in conn.execute("""SELECT * FROM debts
+        WHERE game_id=? AND status='OPEN' ORDER BY rowid""", (g["id"],))]
+    auctions = [dict(row) for row in conn.execute(
+        "SELECT * FROM auctions WHERE game_id=? AND status='OPEN'", (g["id"],))]
+    physical = [dict(row) for row in conn.execute("""SELECT id,instruction,status FROM physical_actions
+        WHERE game_id=? AND status='PENDING' ORDER BY rowid""", (g["id"],))]
+    history = [{
+        "ordinal": row["ordinal"], "kind": row["kind"],
+        "detail": json.loads(row["payload_json"]), "created_at": row["created_at"],
+    } for row in conn.execute("""SELECT * FROM game_events WHERE game_id=?
+        ORDER BY ordinal DESC LIMIT 40""", (g["id"],))]
+    return {
+        "id": g["id"], "status": game["status"], "mode": game["mode"],
+        "profile": {"id": profile["id"], "status": profile["status"],
+                    "source": profile.get("source")},
+        "state_version": game["state_version"], "turn_order": game["turn_order"],
+        "turn_number": game["turn_number"], "turn_state": game["turn_state"],
+        "extra_roll": bool(game["extra_roll"]),
+        "consecutive_doubles": game["consecutive_doubles"],
+        "pending": pending,
+        "players": players, "properties": enriched,
+        "board": profile["board"], "cards": profile["cards"] if pending and
+            pending["kind"] == "CARD_SELECT" else None,
+        "bank": {"houses": game["houses_bank"], "hotels": game["hotels_bank"]},
+        "claims": claims, "debts": debts, "auctions": auctions,
+        "physical_actions": physical, "history": history,
+    }
+
+
+def get_game(game_id: str, instance=DEFAULT_INSTANCE) -> dict:
+    conn = connect(instance, readonly=True)
+    try:
+        return _state(conn, _game(conn, game_id))
+    finally:
+        conn.close()
+
+
+def current_game(instance=DEFAULT_INSTANCE) -> dict | None:
+    conn = connect(instance, readonly=True)
+    try:
+        row = conn.execute("""SELECT id FROM games WHERE status IN
+         ('REGISTERING','READY','ACTIVE','PAUSED') LIMIT 1""").fetchone()
+        return _state(conn, _game(conn, row["id"])) if row else None
+    finally:
+        conn.close()
+
+
+def create_game(profile_id: str, key: str, instance=DEFAULT_INSTANCE) -> dict:
+    profile = load_profile(profile_id)
+    # Un tablero en DRAFT o sin prueba física nunca puede presentarse como oficial.
+    if profile["mode"] != "DEMO":
+        raise GameError("RULE_NOT_VERIFIED", "Modo oficial aún no habilitado: requiere certificación física", 422)
+    if not isinstance(key, str) or not 12 <= len(key) <= 128:
+        raise GameError("IDEMPOTENCY_KEY_REQUIRED", "Clave de idempotencia inválida", 400)
+    game_id = "g-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+    raw, digest = profile_digest(profile)
+    conn = connect(instance)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
+        if existing:
+            g = dict(existing)
+            if g["edition_id"] != profile_id:
+                raise GameError("IDEMPOTENCY_CONFLICT", "Clave reutilizada con otro perfil")
+            result = _state(conn, g)
+            conn.commit()
+            return result
+        active = conn.execute("""SELECT id FROM games WHERE status IN
+          ('REGISTERING','READY','ACTIVE','PAUSED') LIMIT 1""").fetchone()
+        if active:
+            raise GameError("GAME_ALREADY_OPEN", "Ya existe una partida sin cerrar")
+        conn.execute("""INSERT INTO games
+          (id,status,mode,edition_id,profile_json,profile_sha256,created_at)
+          VALUES (?,'REGISTERING','DEMO',?,?,?,?)""",
+          (game_id, profile_id, raw, digest, _now()))
+        conn.execute("""INSERT INTO accounts(id,game_id,kind,balance)
+          VALUES (?,?,'BANK',0)""", (_id("acc-"), game_id))
+        for p in profile["properties"]:
+            conn.execute("INSERT INTO game_properties(game_id,position) VALUES (?,?)",
+                         (game_id, p["position"]))
+        g = _game(conn, game_id)
+        _event(conn, g, "GAME_CREATED", detail={"edition": profile_id, "mode": "DEMO"})
+        _check_invariants(conn, g)
+        result = _state(conn, g)
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _active_game(g: dict) -> None:
+    if g["status"] != "ACTIVE":
+        raise GameError("GAME_LOCKED", "Esta acción requiere una partida activa")
+
+
+def _expired_rents(conn: sqlite3.Connection, g: dict, current_id: str) -> None:
+    limit = g["turn_number"] - (1 if _profile(g)["rent_claim_expiry_rule"] == "NEXT_ROLL" else 2)
+    claims = conn.execute("""SELECT id FROM rent_claims WHERE game_id=?
+       AND status='CLAIMABLE' AND roll_number<=? AND debtor_id<>?""",
+       (g["id"], limit, current_id)).fetchall()
+    for claim in claims:
+        conn.execute("UPDATE rent_claims SET status='EXPIRED' WHERE id=?", (claim["id"],))
+        _event(conn, g, "RENT_EXPIRED", detail={"claim_id": claim["id"]})
+
+
+def _move(conn: sqlite3.Connection, g: dict, player: dict, destination: int,
+          *, origin: int | None = None, salary: bool = False,
+          direct_jail: bool = False, dice_total: int = 0,
+          modifier: int = 1, utility_multiplier: int | None = None,
+          depth: int = 0, reason: str = "DICE") -> None:
+    start = player["position"] if origin is None else origin
+    pending = {
+        "kind": "MOVE_CONFIRM", "player_id": player["id"],
+        "origin": start, "destination": destination,
+        "salary": salary, "direct_jail": direct_jail,
+        "dice_total": dice_total, "modifier": modifier,
+        "utility_multiplier": utility_multiplier,
+        "depth": depth, "reason": reason,
+    }
+    _pending(conn, g, pending, "MOVE_CONFIRM")
+    _event(conn, g, "MOVEMENT_STARTED", player["id"], pending)
+
+
+def _resolve_landing(conn: sqlite3.Connection, g: dict, player: dict,
+                     pos: int, *, dice_total: int, modifier: int = 1,
+                     utility_multiplier: int | None = None, depth: int = 0,
+                     req: str = "") -> None:
+    profile = _profile(g)
+    kind = board_space(profile, pos)["type"]
+    _pending(conn, g, None)
+    landing_id = _event(conn, g, "LANDING", player["id"], {"position": pos, "type": kind})
+    if kind in ("STREET", "RAILROAD", "UTILITY"):
+        prop_state = _row(conn, "SELECT * FROM game_properties WHERE game_id=? AND position=?",
+                          (g["id"], pos))
+        if prop_state["owner_id"] is None:
+            _pending(conn, g, {"kind": "PURCHASE_DECISION", "position": pos},
+                     "BLOCKED")
+        elif prop_state["owner_id"] != player["id"] and not prop_state["mortgaged"]:
+            rent = compute_rent(profile, _properties(conn, g), pos,
+                                prop_state["owner_id"], dice_total,
+                                modifier=modifier, utility_multiplier=utility_multiplier)
+            if rent > 0:
+                claim = _id("rent-")
+                conn.execute("""INSERT INTO rent_claims
+                  (id,game_id,event_id,property_position,debtor_id,creditor_id,amount,roll_number,status)
+                  VALUES (?,?,?,?,?,?,?,?,'CLAIMABLE')""",
+                  (claim, g["id"], landing_id, pos, player["id"],
+                   prop_state["owner_id"], rent, g["turn_number"]))
+                _event(conn, g, "RENT_CLAIMABLE", player["id"],
+                       {"claim_id": claim, "position": pos, "amount": rent,
+                        "creditor": prop_state["owner_id"]})
+    elif kind in ("CHANCE", "CHEST"):
+        if depth > 6:
+            _pending(conn, g, {"kind": "ADMIN_REVIEW", "reason": "Carta encadenada demasiado profunda"},
+                     "BLOCKED")
+        else:
+            _pending(conn, g, {"kind": "CARD_SELECT", "deck": kind,
+                               "depth": depth, "dice_total": dice_total}, "BLOCKED")
+    elif kind == "TAX":
+        amount = profile["taxes"][str(pos)]
+        _charge(conn, g, player["id"], None, amount,
+                f"tax:{landing_id}", req, "TAX_PAID")
+    elif kind == "GO_TO_JAIL":
+        _move(conn, g, player, 10, direct_jail=True, depth=depth,
+              reason="BOARD_GO_TO_JAIL")
+    # Las esquinas sin efectos no mueven dinero por estar allí.
+
+
+def _finish_move(conn: sqlite3.Connection, g: dict, pending: dict, req: str) -> None:
+    player = _player(conn, g["id"], pending["player_id"])
+    new_pos = pending["destination"]
+    conn.execute("UPDATE game_players SET position=? WHERE id=?", (new_pos, player["id"]))
+    event = _event(conn, g, "PHYSICAL_MOVE_CONFIRMED", player["id"],
+                   {"from": pending["origin"], "to": new_pos, "reason": pending["reason"]})
+    _physical(conn, g, event, "Comprueba que la ficha física está en " + str(new_pos))
+    # La confirmación del movimiento ya la da este botón, no dejar físico pendiente.
+    conn.execute("UPDATE physical_actions SET status='CONFIRMED',confirmed_at=? WHERE event_id=?",
+                 (_now(), event))
+    if pending["direct_jail"]:
+        conn.execute("""UPDATE game_players SET in_jail=1,jail_attempts=0
+            WHERE id=?""", (player["id"],))
+        conn.execute("UPDATE games SET extra_roll=0,consecutive_doubles=0 WHERE id=?", (g["id"],))
+        _pending(conn, g, None)
+        _event(conn, g, "JAILED", player["id"])
+        return
+    if pending["salary"]:
+        salary = _profile(g)["go_salary"]
+        event = _event(conn, g, "GO_CREDIT", player["id"], {"amount": salary})
+        _transfer(conn, g, event, None, player["id"], salary,
+                  "salary:" + event, req)
+    if pending.get("utility_multiplier") and pending.get("dice_total", 0) == 0:
+        _pending(conn, g, {"kind": "RENT_DICE", "player_id": player["id"],
+                            "position": new_pos, "multiplier": pending["utility_multiplier"],
+                            "depth": pending.get("depth", 0)}, "BLOCKED")
+    else:
+        _resolve_landing(conn, g, player, new_pos,
+                         dice_total=pending.get("dice_total", 0),
+                         modifier=pending.get("modifier", 1),
+                         utility_multiplier=pending.get("utility_multiplier"),
+                         depth=pending.get("depth", 0), req=req)
+
+
+def _open_auction(conn: sqlite3.Connection, g: dict, pos: int) -> str:
+    aid = _id("auction-")
+    conn.execute("""INSERT INTO auctions(id,game_id,property_position,status)
+                    VALUES (?,?,?,'OPEN')""", (aid, g["id"], pos))
+    _pending(conn, g, {"kind": "AUCTION", "auction_id": aid,
+                        "position": pos}, "BLOCKED")
+    _event(conn, g, "AUCTION_OPENED", detail={"auction_id": aid, "position": pos})
+    return aid
+
+
+def _require_player_id(conn: sqlite3.Connection, g: dict, payload: dict,
+                       field: str = "player_id") -> dict:
+    return _player(conn, g["id"], _text(payload, field, 80))
+
+
+def _execute(conn: sqlite3.Connection, g: dict, action: str,
+             data: dict, req: str) -> None:
+    profile = _profile(g)
+    if g["status"] == "PAUSED" and action not in ("RESUME", "ABANDON"):
+        raise GameError("GAME_LOCKED", "La partida está en pausa")
+    if g["status"] in ("FINISHED", "ABANDONED"):
+        raise GameError("GAME_LOCKED", "La partida ha terminado")
+
+    if action == "JOIN":
+        if g["status"] != "REGISTERING":
+            raise GameError("GAME_LOCKED", "El registro ya ha terminado")
+        name = _text(data, "name", 40)
+        icon = _text(data, "icon", 40)
+        if icon not in ICONS:
+            raise GameError("INVALID_ICON", "Selecciona una ficha disponible", 422)
+        count = conn.execute("SELECT COUNT(*) FROM game_players WHERE game_id=?", (g["id"],)).fetchone()[0]
+        if count >= profile["max_players"]:
+            raise GameError("PLAYER_LIMIT", "Máximo seis jugadores")
+        if conn.execute("""SELECT 1 FROM game_players WHERE game_id=? AND
+             (lower(name)=lower(?) OR icon=?)""", (g["id"], name, icon)).fetchone():
+            raise GameError("PLAYER_IN_USE", "Nombre o ficha ya registrados")
+        nfc_id = None
+        token = data.get("nfc_token")
+        if token is not None:
+            import re
+            match = re.fullmatch(r"MNP:1:J:([0-9a-f]{32})",token) if isinstance(token,str) else None
+            if match is None:
+                raise GameError("WRONG_CARD_TYPE","Se requiere una tarjeta de jugador NDEF activa",422)
+            tag=conn.execute("SELECT id,status,kind,token FROM nfc_tags WHERE token=?",
+                             (match.group(1),)).fetchone()
+            if not tag or tag["status"]!="ACTIVE" or tag["kind"]!="PLAYER":
+                raise GameError("UNKNOWN_NFC_TOKEN","La tarjeta no está verificada",422)
+            nfc_id=tag["id"]
+            if conn.execute("SELECT 1 FROM game_players WHERE game_id=? AND nfc_tag_id=?",
+                            (g["id"],nfc_id)).fetchone():
+                raise GameError("PLAYER_CARD_IN_USE","La tarjeta ya está asignada en esta partida")
+        pid = _id("p-")
+        conn.execute("""INSERT INTO game_players(id,game_id,name,icon,turn_order,nfc_tag_id)
+                        VALUES(?,?,?,?,?,?)""", (pid, g["id"], name, icon, count,nfc_id))
+        conn.execute("""INSERT INTO accounts(id,game_id,player_id,kind,balance)
+                        VALUES(?,?,?,'PLAYER',0)""", (_id("acc-"), g["id"], pid))
+        ev = _event(conn, g, "INITIAL_FUNDS", pid, {"amount": profile["starting_cash"]})
+        _transfer(conn, g, ev, None, pid, profile["starting_cash"],
+                  "initial:" + pid, req)
+        return
+
+    if action == "START":
+        if g["status"] != "REGISTERING":
+            raise GameError("GAME_LOCKED", "Partida ya iniciada")
+        count = conn.execute("SELECT COUNT(*) FROM game_players WHERE game_id=?", (g["id"],)).fetchone()[0]
+        if not 2 <= count <= profile["max_players"]:
+            raise GameError("PLAYERS_REQUIRED", "Se requieren 2 a 6 participantes")
+        conn.execute("""UPDATE games SET status='ACTIVE',turn_order=0,turn_number=1,
+             turn_state='AWAITING_ROLL' WHERE id=?""", (g["id"],))
+        _event(conn, g, "GAME_STARTED", detail={"players": count})
+        return
+
+    if action in ("PAUSE", "RESUME", "ABANDON"):
+        if action == "PAUSE":
+            _active_game(g)
+            conn.execute("UPDATE games SET status='PAUSED' WHERE id=?", (g["id"],))
+        elif action == "RESUME":
+            if g["status"] != "PAUSED":
+                raise GameError("GAME_LOCKED", "La partida no está en pausa")
+            conn.execute("UPDATE games SET status='ACTIVE' WHERE id=?", (g["id"],))
+        else:
+            if g["status"] not in ("REGISTERING", "READY", "ACTIVE", "PAUSED"):
+                raise GameError("GAME_LOCKED", "La partida no se puede abandonar")
+            if _text(data, "confirmation") != "ABANDONAR":
+                raise GameError("CONFIRMATION_REQUIRED", "Escribe ABANDONAR", 422)
+            conn.execute("UPDATE games SET status='ABANDONED',closed_at=? WHERE id=?",
+                         (_now(), g["id"]))
+        _event(conn, g, "GAME_" + action)
+        return
+
+    _active_game(g)
+    if action != "CONFIRM_PHYSICAL" and conn.execute("""SELECT 1 FROM physical_actions
+       WHERE game_id=? AND status='PENDING' LIMIT 1""", (g["id"],)).fetchone():
+        raise GameError("PHYSICAL_RECONCILIATION_REQUIRED",
+                        "Confirma primero los cambios físicos pendientes")
+    pending = json.loads(g["pending_json"]) if g["pending_json"] else None
+
+    if action == "ROLL":
+        _no_pending(g)
+        if g["turn_state"] != "AWAITING_ROLL":
+            raise GameError("GAME_LOCKED", "Termina/resuelve el turno antes de lanzar")
+        current = _current(conn, g)
+        if current["in_jail"]:
+            raise GameError("JAIL_DECISION", "Elige cómo salir de la cárcel")
+        a, b = _strict_int(data, "die_a", 1, 6), _strict_int(data, "die_b", 1, 6)
+        _expired_rents(conn, g, current["id"])
+        if conn.execute("SELECT 1 FROM debts WHERE game_id=? AND status='OPEN'", (g["id"],)).fetchone():
+            raise GameError("DEBT_DUE", "Existen deudas exigibles sin resolver")
+        double = a == b
+        if double and g["consecutive_doubles"] == 2:
+            _event(conn, g, "THIRD_DOUBLE_JAIL", current["id"], {"dice": [a, b]})
+            _move(conn, g, current, 10, direct_jail=True, reason="THIRD_DOUBLE")
+        else:
+            conn.execute("""UPDATE games SET consecutive_doubles=?,extra_roll=?
+                            WHERE id=?""",
+                         (g["consecutive_doubles"]+1 if double else 0,
+                          int(double), g["id"]))
+            _event(conn, g, "DICE_ROLLED", current["id"], {"dice": [a, b]})
+            dest = (current["position"] + a + b) % 40
+            _move(conn, g, current, dest, salary=passing_go(current["position"], dest),
+                  dice_total=a+b, reason="DICE")
+        return
+
+    if action == "JAIL_PAY" or action == "JAIL_CARD":
+        _no_pending(g)
+        current = _current(conn, g)
+        if not current["in_jail"] or g["turn_state"] != "AWAITING_ROLL":
+            raise GameError("GAME_LOCKED", "No existe decisión de cárcel en este turno")
+        if action == "JAIL_PAY":
+            if not _charge(conn, g, current["id"], None, profile["jail_fine"],
+                           "jailpay:"+_id("c-"), req, "JAIL_FINE"):
+                return
+        else:
+            if current["held_jail_cards"] < 1:
+                raise GameError("NO_JAIL_CARD", "No tienes tarjeta de salida")
+            conn.execute("""UPDATE game_players SET held_jail_cards=held_jail_cards-1
+                            WHERE id=?""", (current["id"],))
+            ev=_event(conn,g,"JAIL_CARD_RETURNED",current["id"])
+            _physical(conn,g,ev,"Devuelve la tarjeta física de cárcel al mazo apropiado")
+        conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?", (current["id"],))
+        _event(conn, g, "JAILED_RELEASED", current["id"], {"method": action})
+        return
+
+    if action == "JAIL_ROLL":
+        _no_pending(g)
+        current = _current(conn, g)
+        if not current["in_jail"] or g["turn_state"] != "AWAITING_ROLL":
+            raise GameError("GAME_LOCKED", "No es un intento de salida de cárcel")
+        a, b = _strict_int(data, "die_a", 1, 6), _strict_int(data, "die_b", 1, 6)
+        _expired_rents(conn,g,current["id"])
+        attempts = current["jail_attempts"]+1
+        _event(conn, g, "JAIL_DICE", current["id"], {"dice":[a,b],"attempt":attempts})
+        if a == b or attempts == 3:
+            if attempts == 3 and a != b and not _charge(
+                conn, g, current["id"], None, profile["jail_fine"],
+                "jailthird:"+_id("c-"), req, "JAIL_FINE"
+            ):
+                debt_pending=_get_pending(_game(conn,g["id"]),"DEBT")
+                debt_pending["jail_dice"]=[a,b]
+                _pending(conn,g,debt_pending,"BLOCKED")
+                return
+            conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
+                         (current["id"],))
+            conn.execute("UPDATE games SET extra_roll=0,consecutive_doubles=0 WHERE id=?",
+                         (g["id"],))
+            dest = (current["position"]+a+b)%40
+            _move(conn, g, current, dest,
+                  salary=passing_go(current["position"],dest),
+                  dice_total=a+b, reason="JAIL_RELEASE_ROLL")
+        else:
+            conn.execute("UPDATE game_players SET jail_attempts=? WHERE id=?", (attempts,current["id"]))
+            _pending(conn, g, None, "READY_END")
+        return
+
+    if action == "CONFIRM_MOVE":
+        details = _get_pending(g, "MOVE_CONFIRM")
+        _finish_move(conn, g, details, req)
+        return
+
+    if action == "END_TURN":
+        _no_pending(g)
+        if g["turn_state"] != "READY_END":
+            raise GameError("GAME_LOCKED", "Debes resolver la casilla actual")
+        if conn.execute("SELECT 1 FROM debts WHERE game_id=? AND status='OPEN'", (g["id"],)).fetchone():
+            raise GameError("DEBT_DUE", "Hay deudas que deben resolverse")
+        if g["extra_roll"]:
+            conn.execute("UPDATE games SET extra_roll=0,turn_state='AWAITING_ROLL' WHERE id=?",
+                         (g["id"],))
+            _event(conn, g, "EXTRA_ROLL_STARTED", _current(conn,g)["id"])
+            return
+        orders = [p["turn_order"] for p in conn.execute(
+            "SELECT turn_order FROM game_players WHERE game_id=? AND status='ACTIVE' ORDER BY turn_order",
+            (g["id"],))]
+        if len(orders) <= 1:
+            conn.execute("UPDATE games SET status='FINISHED',closed_at=? WHERE id=?",
+                         (_now(),g["id"]))
+            _event(conn, g, "GAME_FINISHED")
+            return
+        next_orders = [order for order in orders if order > g["turn_order"]]
+        next_order = min(next_orders) if next_orders else min(orders)
+        conn.execute("""UPDATE games SET turn_order=?,turn_number=turn_number+1,
+           consecutive_doubles=0,turn_state='AWAITING_ROLL' WHERE id=?""",
+          (next_order, g["id"]))
+        _event(conn, g, "TURN_STARTED", detail={"turn_order":next_order})
+        return
+
+    if action == "BUY":
+        p = _get_pending(g, "PURCHASE_DECISION")
+        current = _current(conn,g)
+        config = prop_by_position(profile, p["position"])
+        price = config["price"]
+        if _account(conn,g["id"],current["id"])["balance"] < price:
+            raise GameError("INSUFFICIENT_FUNDS", "No puedes comprar: debes subastar", 422)
+        event = _event(conn,g,"PROPERTY_PURCHASED",current["id"],
+                       {"position":p["position"],"price":price})
+        _transfer(conn,g,event,current["id"],None,price,
+                  "buy:"+event,req)
+        conn.execute("""UPDATE game_properties SET owner_id=? WHERE game_id=?
+          AND position=? AND owner_id IS NULL""",
+          (current["id"],g["id"],p["position"]))
+        _physical(conn,g,event,"Entrega el título físico al jugador propietario")
+        _pending(conn,g,None)
+        return
+
+    if action == "OPEN_AUCTION":
+        p=_get_pending(g,"PURCHASE_DECISION")
+        _open_auction(conn,g,p["position"])
+        return
+
+    if action == "BID":
+        p=_get_pending(g,"AUCTION")
+        player=_require_player_id(conn,g,data)
+        amount=_strict_int(data,"amount",1)
+        auc=_row(conn,"SELECT * FROM auctions WHERE id=? AND game_id=?",
+                 (p["auction_id"],g["id"]))
+        if amount < profile["auction_start"] or amount < auc["winning_amount"] + profile["auction_step"]:
+            raise GameError("LOW_BID","La puja no supera el mínimo permitido",422)
+        # La puja es una oferta, no adjudica el título ni genera deuda.
+        conn.execute("""INSERT INTO auction_bids(id,auction_id,player_id,amount,created_at)
+                 VALUES (?,?,?,?,?)""",
+                 (_id("bid-"),auc["id"],player["id"],amount,_now()))
+        conn.execute("UPDATE auctions SET winning_player_id=?,winning_amount=? WHERE id=?",
+                     (player["id"],amount,auc["id"]))
+        _event(conn,g,"AUCTION_BID",player["id"],{"auction":auc["id"],"amount":amount})
+        return
+
+    if action == "CLOSE_AUCTION":
+        p=_get_pending(g,"AUCTION")
+        auc=_row(conn,"SELECT * FROM auctions WHERE id=? AND game_id=?",
+                 (p["auction_id"],g["id"]))
+        if auc["winning_player_id"] is None:
+            conn.execute("UPDATE auctions SET status='NO_BIDS' WHERE id=?", (auc["id"],))
+            _event(conn,g,"AUCTION_NO_BIDS",detail={"position":p["position"]})
+        else:
+            winner=_player(conn,g["id"],auc["winning_player_id"])
+            if _account(conn,g["id"],winner["id"])["balance"] < auc["winning_amount"]:
+                raise GameError("AUCTION_SETTLEMENT_REQUIRED",
+                  "El ganador necesita liquidez para pagar antes de adjudicar")
+            ev=_event(conn,g,"AUCTION_SETTLED",winner["id"],
+                      {"position":p["position"],"amount":auc["winning_amount"]})
+            _transfer(conn,g,ev,winner["id"],None,auc["winning_amount"],
+                      "auction:"+auc["id"],req)
+            conn.execute("""UPDATE game_properties SET owner_id=?
+              WHERE game_id=? AND position=? AND owner_id IS NULL""",
+              (winner["id"],g["id"],p["position"]))
+            conn.execute("UPDATE auctions SET status='SETTLED' WHERE id=?",(auc["id"],))
+            _physical(conn,g,ev,"Entrega el título físico al ganador de la subasta")
+        queue=p.get("queue_rest",[])
+        if queue:
+            next_pos=queue[0]
+            aid=_open_auction(conn,g,next_pos)
+            _pending(conn,g,{"kind":"AUCTION","auction_id":aid,
+                             "position":next_pos,"queue_rest":queue[1:]},"BLOCKED")
+        else:
+            _pending(conn,g,None)
+        return
+
+    if action == "CLAIM_RENT":
+        claim_id=_text(data,"claim_id",80)
+        claimant=_text(data,"player_id",80)
+        claim=_row(conn,"SELECT * FROM rent_claims WHERE game_id=? AND id=?",
+                   (g["id"],claim_id))
+        if claim["status"]!="CLAIMABLE":
+            raise GameError("RENT_CLAIM_EXPIRED","La renta ya no se puede reclamar")
+        if claim["creditor_id"]!=claimant:
+            raise GameError("WRONG_PLAYER","Solo el propietario al aterrizaje puede reclamar")
+        if pending:
+            raise GameError("GAME_LOCKED","Resuelve primero la operación pendiente")
+        conn.execute("UPDATE rent_claims SET status='CLAIMED' WHERE id=?",(claim_id,))
+        _event(conn,g,"RENT_CLAIMED",claimant,{"claim_id":claim_id,
+                  "amount":claim["amount"]})
+        if _charge(conn,g,claim["debtor_id"],claimant,claim["amount"],
+                   "rent:"+claim_id,req,"RENT_PAID"):
+            conn.execute("UPDATE rent_claims SET status='PAID' WHERE id=?",(claim_id,))
+        return
+
+    if action == "PAY_DEBT":
+        debt_id=_text(data,"debt_id",80)
+        debt=_row(conn,"SELECT * FROM debts WHERE game_id=? AND id=?",
+                  (g["id"],debt_id))
+        if debt["status"]!="OPEN":
+            raise GameError("DEBT_ALREADY_RESOLVED","La obligación ya fue resuelta")
+        if _account(conn,g["id"],debt["debtor_id"])["balance"] < debt["amount"]:
+            raise GameError("INSUFFICIENT_FUNDS","Vende edificios o hipoteca antes de pagar",422)
+        event=_event(conn,g,"DEBT_PAID",debt["debtor_id"],
+                     {"debt_id":debt_id,"amount":debt["amount"]})
+        _transfer(conn,g,event,debt["debtor_id"],debt["creditor_id"],
+                  debt["amount"],"debtpay:"+debt_id,req)
+        conn.execute("UPDATE debts SET status='PAID' WHERE id=?",(debt_id,))
+        if debt["cause"].startswith("rent:"):
+            conn.execute("""UPDATE rent_claims SET status='PAID'
+               WHERE game_id=? AND id=? AND status='CLAIMED'""",
+               (g["id"],debt["cause"].split(":",1)[1]))
+        jail_dice=(pending or {}).get("jail_dice") if pending else None
+        remaining=conn.execute("SELECT id FROM debts WHERE game_id=? AND status='OPEN' ORDER BY rowid LIMIT 1",
+                               (g["id"],)).fetchone()
+        _pending(conn,g,{"kind":"DEBT","debt_id":remaining["id"]} if remaining else None,
+                 "BLOCKED" if remaining else "READY_END")
+        if not remaining and debt["cause"].startswith("jailpay:"):
+            conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
+                         (debt["debtor_id"],))
+            conn.execute("UPDATE games SET turn_state='AWAITING_ROLL' WHERE id=?",
+                         (g["id"],))
+            _event(conn,g,"JAILED_RELEASED",debt["debtor_id"],{"method":"DEBT_SETTLED"})
+        if not remaining and jail_dice and debt["cause"].startswith("jailthird:"):
+            player=_player(conn,g["id"],debt["debtor_id"])
+            conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
+                         (player["id"],))
+            dest=(player["position"]+sum(jail_dice))%40
+            _move(conn,g,player,dest,salary=passing_go(player["position"],dest),
+                  dice_total=sum(jail_dice),reason="JAIL_THIRD_ROLL_AFTER_DEBT")
+        return
+
+    if action in ("BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP",
+                  "MORTGAGE","UNMORTGAGE","TRADE"):
+        pos=_strict_int(data,"position",0,39)
+        config=prop_by_position(profile,pos)
+        state=_row(conn,"SELECT * FROM game_properties WHERE game_id=? AND position=?",
+                   (g["id"],pos))
+        owner_id=state["owner_id"]
+        if owner_id is None:
+            raise GameError("NOT_OWNER","El título aún pertenece al banco")
+        owner=_player(conn,g["id"],owner_id)
+        if pending and pending["kind"]!="DEBT":
+            raise GameError("GAME_LOCKED","Termina primero la operación pendiente")
+        if action in ("BUY_BUILDING","UNMORTGAGE","TRADE") and pending:
+            raise GameError("DEBT_DUE","No se permiten operaciones voluntarias durante una deuda")
+        props=_properties(conn,g)
+        if action in ("BUY_BUILDING","SELL_BUILDING"):
+            new_level,dh,dt,money=plan_build(profile,props,pos,owner_id,action)
+            if money<0:
+                if _account(conn,g["id"],owner_id)["balance"] < -money:
+                    raise GameError("INSUFFICIENT_FUNDS","Saldo insuficiente para construir",422)
+            ev=_event(conn,g,action,owner_id,{"position":pos,"level":new_level})
+            _transfer(conn,g,ev,owner_id if money<0 else None,
+                      None if money<0 else owner_id,abs(money),
+                      action+":"+ev,req)
+            conn.execute("UPDATE game_properties SET level=? WHERE game_id=? AND position=?",
+                         (new_level,g["id"],pos))
+            conn.execute("""UPDATE games SET houses_bank=houses_bank+?,
+                      hotels_bank=hotels_bank+? WHERE id=?""",(dh,dt,g["id"]))
+            _physical(conn,g,ev,"Ajusta las piezas físicas sobre la calle y el inventario del banco")
+            return
+        if action == "LIQUIDATE_GROUP":
+            group,houses,hotels,refund=plan_group_liquidation(profile,props,pos,owner_id)
+            ev=_event(conn,g,"GROUP_LIQUIDATED",owner_id,
+                      {"group":config["group"],"refund":refund})
+            if refund:
+                _transfer(conn,g,ev,None,owner_id,refund,"liquidation:"+ev,req)
+            for position in group:
+                conn.execute("UPDATE game_properties SET level=0 WHERE game_id=? AND position=?",
+                             (g["id"],position))
+            conn.execute("UPDATE games SET houses_bank=houses_bank+?,hotels_bank=hotels_bank+? WHERE id=?",
+                         (houses,hotels,g["id"]))
+            _physical(conn,g,ev,"Retira todas las construcciones del grupo; devuelve casas y hoteles al banco")
+            return
+        if action == "MORTGAGE":
+            if state["mortgaged"]:
+                raise GameError("ALREADY_MORTGAGED","El título ya está hipotecado")
+            if config["type"] == "STREET":
+                group=color_positions(profile,config["group"])
+                if any(p["level"] for p in props if p["position"] in group):
+                    raise GameError("BUILDINGS_PRESENT","Vende primero todas las construcciones del grupo")
+            ev=_event(conn,g,"MORTGAGE_CREATED",owner_id,{"position":pos})
+            _transfer(conn,g,ev,None,owner_id,config["mortgage"],"mortgage:"+ev,req)
+            conn.execute("UPDATE game_properties SET mortgaged=1 WHERE game_id=? AND position=?",
+                         (g["id"],pos))
+            return
+        if action == "UNMORTGAGE":
+            if not state["mortgaged"]:
+                raise GameError("NOT_MORTGAGED","El título no está hipotecado")
+            interest=(config["mortgage"]*profile["mortgage_interest_percent"]+99)//100
+            amount=config["mortgage"]+interest
+            if _account(conn,g["id"],owner_id)["balance"]<amount:
+                raise GameError("INSUFFICIENT_FUNDS","Saldo insuficiente para levantar hipoteca",422)
+            ev=_event(conn,g,"MORTGAGE_LIFTED",owner_id,{"position":pos,"amount":amount})
+            _transfer(conn,g,ev,owner_id,None,amount,"unmortgage:"+ev,req)
+            conn.execute("UPDATE game_properties SET mortgaged=0 WHERE game_id=? AND position=?",
+                         (g["id"],pos))
+            return
+        if action == "TRADE":
+            buyer=_require_player_id(conn,g,data,"buyer_id")
+            amount=_strict_int(data,"amount",1)
+            if buyer["id"]==owner_id:
+                raise GameError("WRONG_PLAYER","No puedes venderte a ti mismo")
+            if state["mortgaged"]:
+                raise GameError("RULE_NOT_VERIFIED","No se comercian hipotecas en esta demo")
+            if config["type"]=="STREET":
+                group=color_positions(profile,config["group"])
+                if any(p["level"] for p in props if p["position"] in group):
+                    raise GameError("BUILDINGS_PRESENT","Vende construcciones del grupo antes de negociar")
+            if _account(conn,g["id"],buyer["id"])["balance"]<amount:
+                raise GameError("INSUFFICIENT_FUNDS","Comprador sin fondos",422)
+            if data.get("seller_accepted") is not True or data.get("buyer_accepted") is not True:
+                raise GameError("CONSENT_REQUIRED","Ambas partes deben aceptar en pantalla",422)
+            ev=_event(conn,g,"PROPERTY_TRADED",owner_id,
+                      {"position":pos,"buyer":buyer["id"],"amount":amount})
+            _transfer(conn,g,ev,buyer["id"],owner_id,amount,"trade:"+ev,req)
+            conn.execute("UPDATE game_properties SET owner_id=? WHERE game_id=? AND position=?",
+                         (buyer["id"],g["id"],pos))
+            _physical(conn,g,ev,"Entrega el título físico al comprador")
+            return
+
+    if action == "CHOOSE_CARD":
+        p=_get_pending(g,"CARD_SELECT")
+        card_id=_text(data,"card_id",20)
+        cards=profile["cards"][p["deck"]]
+        card=next((c for c in cards if c["id"]==card_id),None)
+        if card is None:
+            raise GameError("INVALID_CARD","Carta desconocida para ese mazo",422)
+        player=_current(conn,g)
+        ev=_event(conn,g,"CARD_DRAWN",player["id"],{"deck":p["deck"],"card_id":card_id})
+        _pending(conn,g,None)
+        effect,params=card["effect"],card["params"]
+        if effect=="JAIL_CARD":
+            conn.execute("UPDATE game_players SET held_jail_cards=held_jail_cards+1 WHERE id=?",
+                         (player["id"],))
+            _physical(conn,g,ev,"Conserva físicamente la carta de salir de cárcel")
+        elif effect=="GO_TO_JAIL":
+            _move(conn,g,player,10,direct_jail=True,reason="CARD_JAIL",
+                  depth=p["depth"]+1)
+        elif effect in ("MOVE_TO","MOVE_BACK","MOVE_NEAREST"):
+            origin=player["position"]
+            if effect=="MOVE_TO":
+                destination=params["position"]
+                salary=bool(params.get("salary")) and passing_go(origin,destination,collect_on_arrival=True)
+            elif effect=="MOVE_BACK":
+                destination=(origin-params["spaces"])%40
+                salary=False
+            else:
+                destination=nearest(profile,origin,params["type"])
+                salary=passing_go(origin,destination)
+            _move(conn,g,player,destination,salary=salary,
+                  dice_total=0 if params.get("fresh_dice") else p["dice_total"],
+                  modifier=params.get("multiplier",1) if effect=="MOVE_NEAREST" and
+                    params.get("type")=="RAILROAD" else 1,
+                  utility_multiplier=params.get("multiplier") if
+                    effect=="MOVE_NEAREST" and params.get("type")=="UTILITY" else None,
+                  depth=p["depth"]+1,reason="CARD_MOVE")
+        elif effect=="BANK_CREDIT":
+            _transfer(conn,g,ev,None,player["id"],params["amount"],
+                      "card:"+ev,req)
+        elif effect in ("BANK_DEBIT","REPAIRS"):
+            amount=params.get("amount",0)
+            if effect=="REPAIRS":
+                owned=[s for s in _properties(conn,g) if s["owner_id"]==player["id"]]
+                amount=sum(params["house"]*s["level"] if s["level"]<5 else
+                           params["hotel"] for s in owned)
+            if amount:
+                _charge(conn,g,player["id"],None,amount,"card:"+ev,req,"CARD_PAYMENT")
+        elif effect in ("COLLECT_EACH","PAY_EACH"):
+            others=[dict(row) for row in conn.execute("""SELECT id FROM game_players
+                WHERE game_id=? AND id<>? AND status='ACTIVE' ORDER BY turn_order""",
+                (g["id"],player["id"]))]
+            unpaid=False
+            for other in others:
+                payer=other["id"] if effect=="COLLECT_EACH" else player["id"]
+                receiver=player["id"] if effect=="COLLECT_EACH" else other["id"]
+                if not _charge(conn,g,payer,receiver,params["amount"],
+                               "card:"+ev+":"+payer+":"+receiver,req,"CARD_PAYMENT"):
+                    unpaid=True
+            if unpaid:
+                debt=conn.execute("SELECT id FROM debts WHERE game_id=? AND status='OPEN' ORDER BY rowid LIMIT 1",
+                                  (g["id"],)).fetchone()
+                _pending(conn,g,{"kind":"DEBT","debt_id":debt["id"]},"BLOCKED")
+        return
+
+    if action == "RENT_DICE":
+        p=_get_pending(g,"RENT_DICE")
+        a,b=_strict_int(data,"die_a",1,6),_strict_int(data,"die_b",1,6)
+        player=_player(conn,g["id"],p["player_id"])
+        _event(conn,g,"RENT_ONLY_DICE",player["id"],{"dice":[a,b]})
+        _resolve_landing(conn,g,player,p["position"],dice_total=a+b,
+                         utility_multiplier=p["multiplier"],depth=p["depth"],req=req)
+        return
+
+    if action == "CONFIRM_PHYSICAL":
+        item=_row(conn,"SELECT * FROM physical_actions WHERE game_id=? AND id=?",
+                  (g["id"],_text(data,"physical_id",80)))
+        if item["status"]!="PENDING":
+            raise GameError("ALREADY_CONFIRMED","La acción física ya está confirmada")
+        conn.execute("UPDATE physical_actions SET status='CONFIRMED',confirmed_at=? WHERE id=?",
+                     (_now(),item["id"]))
+        _event(conn,g,"PHYSICAL_CONFIRMED",detail={"physical_id":item["id"]})
+        return
+
+    if action == "BANKRUPTCY":
+        p=_get_pending(g,"DEBT")
+        debtor=_require_player_id(conn,g,data)
+        debt=_row(conn,"SELECT * FROM debts WHERE game_id=? AND id=?",
+                  (g["id"],p["debt_id"]))
+        if debtor["id"]!=debt["debtor_id"]:
+            raise GameError("WRONG_PLAYER","Solo puede liquidarse al deudor")
+        if _text(data,"confirmation")!="QUIEBRA":
+            raise GameError("CONFIRMATION_REQUIRED","Escribe QUIEBRA para continuar",422)
+        props=_properties(conn,g)
+        owned=[s for s in props if s["owner_id"]==debtor["id"]]
+        # Liquidación de construcciones en un solo commit, sin fabricar casas.
+        refund=sum((5 if s["level"]==5 else s["level"])
+                   *prop_by_position(profile,s["position"]).get("building_cost",0)//2
+                   for s in owned)
+        if refund:
+            ev=_event(conn,g,"BANKRUPTCY_BUILDINGS_SOLD",debtor["id"],{"refund":refund})
+            _transfer(conn,g,ev,None,debtor["id"],refund,"bankruptbuild:"+ev,req)
+        houses,hotels=building_stock([dict(s,level=0) if s["owner_id"]==debtor["id"] else s for s in props])
+        conn.execute("UPDATE games SET houses_bank=?,hotels_bank=? WHERE id=?",
+                     (houses,hotels,g["id"]))
+        for s in owned:
+            conn.execute("UPDATE game_properties SET level=0 WHERE game_id=? AND position=?",
+                         (g["id"],s["position"]))
+        cash=_account(conn,g["id"],debtor["id"])["balance"]
+        potential=cash+sum(prop_by_position(profile,s["position"])["mortgage"]
+           for s in owned if not s["mortgaged"])
+        if potential>=debt["amount"]:
+            raise GameError("LIQUIDATION_REQUIRED",
+                            "Aún tienes activos suficientes: vende o hipoteca antes de declararte en quiebra")
+        if cash:
+            ev=_event(conn,g,"BANKRUPTCY_CASH",debtor["id"],{"amount":cash})
+            _transfer(conn,g,ev,debtor["id"],debt["creditor_id"],cash,
+                      "bankruptcash:"+ev,req)
+        # Esta demo solo transfiere títulos no hipotecados. Hipotecas complejas
+        # requieren la política de la edición física: no se improvisa.
+        if any(s["mortgaged"] for s in owned):
+            raise GameError("RULE_NOT_VERIFIED",
+                            "Liquida o levanta hipotecas antes de declarar quiebra")
+        for s in owned:
+            conn.execute("UPDATE game_properties SET owner_id=? WHERE game_id=? AND position=?",
+                         (debt["creditor_id"],g["id"],s["position"]))
+        conn.execute("UPDATE game_players SET status='BANKRUPT',held_jail_cards=0 WHERE id=?",
+                     (debtor["id"],))
+        conn.execute("UPDATE debts SET status='BANKRUPTCY_RESOLVED' WHERE game_id=? AND debtor_id=? AND status='OPEN'",
+                     (g["id"],debtor["id"]))
+        ev=_event(conn,g,"BANKRUPTCY",debtor["id"],{"creditor":debt["creditor_id"],
+                        "properties":[s["position"] for s in owned]})
+        _physical(conn,g,ev,"Retira construcciones, entrega títulos y confirma piezas físicas")
+        if debt["creditor_id"] is None and owned:
+            # El banco recupera los títulos: cola de subastas obligatoria.
+            _pending(conn,g,{"kind":"BANK_AUCTION_QUEUE",
+                             "positions":[s["position"] for s in owned]},"BLOCKED")
+        else:
+            _pending(conn,g,None)
+        return
+
+    if action == "NEXT_BANK_AUCTION":
+        p=_get_pending(g,"BANK_AUCTION_QUEUE")
+        if not p["positions"]:
+            _pending(conn,g,None)
+            return
+        positions=p["positions"]
+        _open_auction(conn,g,positions[0])
+        conn.execute("UPDATE games SET pending_json=? WHERE id=?",
+                     (_json({"kind":"AUCTION","auction_id":_get_pending(_game(conn,g["id"]))["auction_id"],
+                             "position":positions[0],"queue_rest":positions[1:]}),g["id"]))
+        return
+
+    raise GameError("INVALID_ACTION", "La acción no existe o no está disponible", 404)
+
+
+def execute(game_id: str, action: str, data: dict, key: str,
+            expected_version: int, instance=DEFAULT_INSTANCE) -> dict:
+    if action not in VALID_ACTIONS | {"RENT_DICE","NEXT_BANK_AUCTION"}:
+        raise GameError("INVALID_ACTION","Acción desconocida",404)
+    if not isinstance(key,str) or not 12 <= len(key) <= 128:
+        raise GameError("IDEMPOTENCY_KEY_REQUIRED","Clave de idempotencia inválida",400)
+    if not isinstance(data,dict):
+        raise GameError("INVALID_INPUT","El cuerpo JSON debe ser un objeto",422)
+    if type(expected_version) is not int or expected_version < 0:
+        raise GameError("INVALID_INPUT","Versión esperada inválida",422)
+    request_hash=hashlib.sha256(_json([action,data]).encode("utf-8")).hexdigest()
+    conn=connect(instance)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        previous=conn.execute("""SELECT request_hash,response_json FROM request_receipts
+                      WHERE game_id=? AND idempotency_key=?""",(game_id,key)).fetchone()
+        if previous:
+            if previous["request_hash"]!=request_hash:
+                raise GameError("IDEMPOTENCY_CONFLICT","Clave utilizada para una solicitud distinta")
+            response=json.loads(previous["response_json"])
+            conn.commit()
+            return response
+        g=_game(conn,game_id)
+        if g["state_version"]!=expected_version:
+            raise GameError("OUTDATED_PREVIEW","La partida cambió; actualiza la pantalla")
+        _execute(conn,g,action,data,key)
+        conn.execute("UPDATE games SET state_version=state_version+1 WHERE id=?",
+                     (game_id,))
+        _check_invariants(conn,g)
+        response=_state(conn,g)
+        conn.execute("""INSERT INTO request_receipts
+            (game_id,idempotency_key,request_hash,response_json,created_at)
+            VALUES (?,?,?,?,?)""",(game_id,key,request_hash,_json(response),_now()))
+        conn.commit()
+        return response
+    except (RuleError, ProfileError) as exc:
+        conn.rollback()
+        raise GameError(getattr(exc,"code","RULE_NOT_VERIFIED"),str(exc),422) from exc
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise GameError("DATA_CONFLICT","Conflicto de integridad; operación revertida") from exc
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

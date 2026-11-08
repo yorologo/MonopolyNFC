@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1727">
+  <meta name="color-scheme" content="dark light">
+  <title>Monopoly NFC · Banca virtual</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.mjs"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">M</div>
+        <div>
+          <div class="brand-title">Monopoly<span>NFC</span></div>
+          <div class="brand-subtitle">Banca virtual de mesa</div>
+        </div>
+      </div>
+      <div class="header-status">
+        <span id="connection" class="status-dot" aria-hidden="true"></span>
+        <span id="phase">Inicializando</span>
+      </div>
+    </header>
+    <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+    <main id="app" aria-live="polite">
+      <section class="loading">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Conectando al banco local…</p>
+      </section>
+    </main>
+    <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Secciones principales">
+      <button type="button" data-tab="game" aria-label="Partida">🎲<span>Partida</span></button>
+      <button type="button" data-tab="properties" aria-label="Propiedades">🏠<span>Títulos</span></button>
+      <button type="button" data-tab="history" aria-label="Historial">🕘<span>Historial</span></button>
+      <button type="button" data-tab="settings" aria-label="Más opciones">⚙️<span>Más</span></button>
+    </nav>
+    <footer class="footer">Solo dinero ficticio de Monopoly · Datos locales en Termux · Sin conexión a internet requerida</footer>
+  </div>
+</body>
+</html>

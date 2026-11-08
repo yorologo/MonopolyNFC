@@ -1,101 +1,152 @@
 # MonopolyNFC
 
-Asistente local para administrar la banca de un Monopoly **físico** mediante
-tarjetas de jugador y etiquetas de propiedades NFC. Los datos monetarios
-representarán únicamente unidades ficticias del juego.
+Banca virtual local para un **Monopoly físico**: el tablero, los dados, las fichas,
+las cartas y las piezas siguen sobre la mesa. El teléfono Android administra
+dinero **ficticio**, turnos, títulos, construcciones y un historial verificable.
 
-## Estado: fases 0 y 1 — NFC y base Flask/SQLite
+**Estado actual: versión DEMO jugable, no versión oficial certificada.** El
+perfil incluido es un ejemplo estructurado del tablero tradicional de EE. UU.,
+con números y cartas de referencia: no debe confundirse con la caja física del
+usuario. No está validado contra su manual y tampoco se ha demostrado con una
+etiqueta NFC física la escritura/lectura/relectura Web NFC.
 
-Se implementó una **prueba de diagnóstico**, no la banca, el motor de reglas
-ni una aplicación lista para jugar. No se afirma que la lectura/escritura física
-esté validada hasta ejecutar las pruebas con una etiqueta NDEF real.
+## Iniciar en el teléfono (Termux + Chrome)
 
-La fuente de requisitos es [especificacion_v2.md](docs/especificacion_v2.md).
+La instalación ya está preparada en el proyecto MCP-Pi, `termux-main`.
+La aplicación activa se abre en Chrome **del mismo dispositivo**, sin internet:
 
-### Iniciar la prueba en el teléfono Termux
+**http://localhost:8080**
 
-Requisitos: Python 3, Chrome Android, hardware NFC habilitado y una etiqueta
-NDEF **vacía, regrabable y dedicada a pruebas**. No se requiere root, red
-externa, pip, npm ni una cuenta de usuario.
-
-Desde la raíz del repositorio:
-
-
-~~~bash
-bash scripts/start_nfc_smoke.sh
-~~~
-
-Abrir **en el mismo teléfono** con Chrome: <http://localhost:8080>.
-
-La herramienta sirve únicamente recursos locales y vincula su puerto a
-`127.0.0.1`. No contiene endpoints de banca ni pagos.
-
-### Validaciones automáticas
+Si el proceso se detiene o reinicias Termux, ejecuta desde la raíz del proyecto:
 
 
 ~~~bash
-python -m unittest discover -s tests -p "test_*.py" -v
-node --test tests/*.test.mjs
-python -m compileall -q scripts
-node --check scripts/nfc-smoke/app.mjs
+bash scripts/start_app.sh --port 8080
 ~~~
 
-Las pruebas automatizadas comprueban contratos de software y HTTP,
-no sustituyen el escaneo físico.
 
-Consultar [guía de prueba y recuperación](docs/nfc-smoke-test.md).
+### Preparar una instalación nueva
 
-## Base de la aplicación (Fase 1)
-
-La aplicación está separada del diagnóstico NFC. Usa **Flask 3.1.3** y SQLite
-de Python, sin servicios externos, cuentas online ni root. Su API es por ahora
-**solo lectura**: aún no crea partidas, altera propiedades ni mueve dinero.
-
-Para instalar en un nuevo entorno, usa un entorno virtual e instala el paquete
-del `pyproject.toml` (no hace falta reinstalar Flask cuando ya está disponible
-en el Termux autorizado). No ejecutes instalaciones globales automáticamente.
+Requiere Python 3.11+, `Flask==3.1.3` y `waitress==3.0.2`.
+La instalación no requiere root ni servicios cloud:
 
 
 ~~~bash
-# Inicialización controlada: solo crea instance/monopoly.sqlite3 si no existe.
-python scripts/manage.py init-db
-# Comprueba integridad, migraciones y checksums; no repara datos automáticamente.
-python scripts/manage.py check
-# Servidor de desarrollo únicamente para diagnosticar la base, sin operaciones de banca.
-bash scripts/start_app.sh
+python -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python scripts/manage.py init-db
+.venv/bin/python scripts/manage.py check
+bash scripts/start_app.sh --port 8080
 ~~~
 
-Abrir en el **mismo dispositivo** <http://localhost:8081/api/v1/health>.
-Se usa el puerto 8081 para no interrumpir la prueba NFC existente en 8080.
-El servidor se vincula solo a `127.0.0.1` y nunca activa depuración.
-No es todavía un despliegue de producción: antes de permitir operaciones
-económicas se utilizará un servidor WSGI apropiado y se integrará el control
-transaccional completo.
 
-La base de datos vive en `instance/monopoly.sqlite3`, privada (modo
-0600) y excluida de Git, con un directorio 0700. El esquema inicial conserva
-solamente el historial de migraciones y su SHA-256; las tablas financieras
-**todavía no existen**. Una base incompatible no se sobrescribe.
+Si la base SQLite ya existía en una versión anterior, **no** se migra
+automáticamente ni se recrea:
 
-### Pruebas de ambas fases
+
+~~~bash
+# Detén primero el servidor.
+.venv/bin/python scripts/manage.py upgrade-db
+.venv/bin/python scripts/manage.py check
+~~~
+
+
+El comando `upgrade-db` valida el esquema anterior, hace primero una
+copia consistente mediante la API de SQLite y aplica las migraciones nuevas.
+Si los checksums o el esquema son inesperados, falla sin sobrescribirlos.
+
+## Cómo empezar una DEMO
+
+1. Abre `http://localhost:8080` y pulsa **Crear partida DEMO**.
+2. Registra entre **2 y 6 participantes** con fichas diferentes. Los $1,500
+   iniciales se acreditan una vez por registro.
+3. Lanza los **dos dados físicos** e introduce sus resultados. Mueve la ficha
+   a la posición indicada y confirma el movimiento.
+4. Resuelve la casilla: compra/subasta, renta, carta, impuesto o cárcel.
+   Los títulos deben entregarse físicamente cuando el sistema lo indique.
+5. Consulta **Títulos** para construir, vender edificios, hipotecar o
+   negociar; **Historial** para consultar eventos; **Más** para NFC y
+   administración.
+
+Los cobros se confirman desde acciones contextualizadas, nunca por acercar
+una etiqueta accidentalmente. La aplicación no detecta por sí sola los dados,
+la carta robada ni el movimiento real de las piezas.
+
+Las tarjetas J NDEF pueden vincularse voluntariamente al registrar un jugador,
+pero el modo DEMO también funciona sin NFC. Los pagos DEMO no exigen NFC:
+el uso de etiquetas no es prueba criptográfica de identidad.
+
+## Seguridad y recuperación
+
+- Servidor WSGI Waitress, enlazado únicamente a `127.0.0.1`.
+- Cookies de sesión locales, comprobación de Host, Origin y CSRF en mutaciones.
+- Todas las cantidades son enteros. Jugadores sin saldo negativo; el banco
+  virtual puede emitir dinero y mantiene libro mayor de doble entrada.
+- SQLite privado en `instance/monopoly.sqlite3` (directorio 0700, BD 0600),
+  WAL, migraciones versionadas, FK, versionado de partida y validación de
+  integridad. `instance/` está excluido de Git.
+- Cada operación económica usa causa e idempotencia, recibo y commit atómico.
+  Un reintento no debe duplicar dinero. Las instrucciones de piezas pendientes
+  se conservan hasta ser confirmadas.
+- Un solo juego abierto a la vez; el resto permanece como histórico.
+- PIN de banquero: establecer en **Más**. Se guarda derivado con salt,
+  nunca en texto plano, con limitación de intentos.
+- Backups mediante la API de SQLite: interfaz de banquero o CLI. Restaurar
+  únicamente con el servidor **detenido** y el nombre exacto de la copia:
+
+
+~~~bash
+# Con servidor detenido:
+.venv/bin/python scripts/manage.py backup
+.venv/bin/python scripts/manage.py restore-db backup-AAAA...sqlite3 --confirm RESTAURAR
+~~~
+
+
+El proceso de restauración utiliza staging, valida integridad, esquemas y
+partidas, y genera un respaldo del estado previo antes del reemplazo.
+
+## NFC y diagnóstico
+
+El ensayo de lectura/escritura/relectura de NDEF está accesible en
+**http://localhost:8080/diagnostics/nfc**. Se requiere Chrome Android,
+permiso NFC y una etiqueta **vacía y regrabable**. No se utiliza el UID del
+tag como identidad ni se reescribe una propiedad entre partidas.
+
+Para usar etiquetas de jugador/título, abre **Más**. La reserva es persistida,
+la escritura se confirma por relectura y el sistema bloquea la preparación
+normal durante una partida abierta. Ver
+[guía de prueba NFC](docs/nfc-smoke-test.md).
+
+## Verificar cambios
 
 
 ~~~bash
 python -m unittest discover -s tests -p "test_*.py" -v
 node --test tests/*.test.mjs
 python -m compileall -q src scripts tests
+node --check src/monopoly_nfc/static/app.mjs
+python scripts/manage.py check
+git status --short
 ~~~
 
-Las pruebas automatizadas validan reglas de arranque y contratos HTTP/NFC
-simulados, no certifican el lector físico ni la funcionalidad del juego.
 
-## Desarrollo y Git
+Las pruebas cubren reglas puras, SQLite, API, concurrencia, recibos, reinicios,
+backups, NFC simulado y simulaciones reproducibles con 2, 4 y 6 jugadores.
+**No** sustituyen el cotejo reglamentario de la caja real, ni una partida física.
 
-- `main`: base estable; no trabajar directamente.
-- `develop`: integración de ingeniería.
-- Repositorio **solo local**: no existe `origin` por diseño.
-- Los datos privados, futuros respaldos y SQLite deben permanecer fuera de Git.
+## Fuentes y límites de entrega
 
-Siguiente paso: validar el diagnóstico NFC físico exportado y desarrollar
-perfiles de edición verificables. Después se integrarán operaciones idempotentes,
-libro mayor y reglas reglamentarias, siempre con pruebas.
+- [Especificación íntegra v2.0](docs/especificacion_v2.md).
+- [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
+- [Prueba NFC física](docs/nfc-smoke-test.md).
+
+Quedan pendientes para un modo `OFFICIAL_STRICT` real: identificar la
+edición exacta, contrastar 28 títulos y 32 cartas físicas, validar los
+casos de reglamento aún no modelados, comprobar NFC con hardware y ejecutar
+partidas completas sobre la mesa. Las reglas ambiguas deben bloquearse con
+`RULE_NOT_VERIFIED`, no resolverse inventando montos.
+
+## Git
+
+`develop` es la rama de trabajo; `main` no se modifica en ciclos de
+desarrollo. No hay remoto configurado por diseño.

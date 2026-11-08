@@ -1,0 +1,941 @@
+{
+  "id": "DEMO_US_CLASSIC",
+  "version": 1,
+  "status": "DRAFT",
+  "region": "USA",
+  "language": "es-MX",
+  "source": "Tablero tradicional EE. UU. adaptado solamente para DEMO; no verificado contra la caja del usuario",
+  "manual_sha256": null,
+  "mode": "DEMO",
+  "max_players": 6,
+  "starting_cash": 1500,
+  "go_salary": 200,
+  "jail_fine": 50,
+  "houses_supply": 32,
+  "hotels_supply": 12,
+  "rent_claim_expiry_rule": "NEXT_ROLL",
+  "auction_start": 1,
+  "auction_step": 1,
+  "mortgage_interest_percent": 10,
+  "board": [
+    {
+      "position": 0,
+      "name": "SALIDA",
+      "type": "GO"
+    },
+    {
+      "position": 1,
+      "name": "Mediterranean Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 2,
+      "name": "Arca Comunal",
+      "type": "CHEST"
+    },
+    {
+      "position": 3,
+      "name": "Baltic Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 4,
+      "name": "Impuesto",
+      "type": "TAX"
+    },
+    {
+      "position": 5,
+      "name": "Reading Railroad",
+      "type": "RAILROAD"
+    },
+    {
+      "position": 6,
+      "name": "Oriental Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 7,
+      "name": "Fortuna",
+      "type": "CHANCE"
+    },
+    {
+      "position": 8,
+      "name": "Vermont Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 9,
+      "name": "Connecticut Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 10,
+      "name": "Cárcel / Visita",
+      "type": "JAIL"
+    },
+    {
+      "position": 11,
+      "name": "St. Charles Place",
+      "type": "STREET"
+    },
+    {
+      "position": 12,
+      "name": "Electric Company",
+      "type": "UTILITY"
+    },
+    {
+      "position": 13,
+      "name": "States Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 14,
+      "name": "Virginia Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 15,
+      "name": "Pennsylvania Railroad",
+      "type": "RAILROAD"
+    },
+    {
+      "position": 16,
+      "name": "St. James Place",
+      "type": "STREET"
+    },
+    {
+      "position": 17,
+      "name": "Arca Comunal",
+      "type": "CHEST"
+    },
+    {
+      "position": 18,
+      "name": "Tennessee Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 19,
+      "name": "New York Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 20,
+      "name": "Estacionamiento Gratis",
+      "type": "FREE"
+    },
+    {
+      "position": 21,
+      "name": "Kentucky Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 22,
+      "name": "Fortuna",
+      "type": "CHANCE"
+    },
+    {
+      "position": 23,
+      "name": "Indiana Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 24,
+      "name": "Illinois Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 25,
+      "name": "B. & O. Railroad",
+      "type": "RAILROAD"
+    },
+    {
+      "position": 26,
+      "name": "Atlantic Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 27,
+      "name": "Ventnor Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 28,
+      "name": "Water Works",
+      "type": "UTILITY"
+    },
+    {
+      "position": 29,
+      "name": "Marvin Gardens",
+      "type": "STREET"
+    },
+    {
+      "position": 30,
+      "name": "Ir a la cárcel",
+      "type": "GO_TO_JAIL"
+    },
+    {
+      "position": 31,
+      "name": "Pacific Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 32,
+      "name": "North Carolina Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 33,
+      "name": "Arca Comunal",
+      "type": "CHEST"
+    },
+    {
+      "position": 34,
+      "name": "Pennsylvania Avenue",
+      "type": "STREET"
+    },
+    {
+      "position": 35,
+      "name": "Short Line",
+      "type": "RAILROAD"
+    },
+    {
+      "position": 36,
+      "name": "Fortuna",
+      "type": "CHANCE"
+    },
+    {
+      "position": 37,
+      "name": "Park Place",
+      "type": "STREET"
+    },
+    {
+      "position": 38,
+      "name": "Impuesto de lujo",
+      "type": "TAX"
+    },
+    {
+      "position": 39,
+      "name": "Boardwalk",
+      "type": "STREET"
+    }
+  ],
+  "properties": [
+    {
+      "position": 1,
+      "name": "Mediterranean Avenue",
+      "type": "STREET",
+      "group": "BROWN",
+      "price": 60,
+      "mortgage": 30,
+      "building_cost": 50,
+      "rents": [
+        2,
+        10,
+        30,
+        90,
+        160,
+        250
+      ]
+    },
+    {
+      "position": 3,
+      "name": "Baltic Avenue",
+      "type": "STREET",
+      "group": "BROWN",
+      "price": 60,
+      "mortgage": 30,
+      "building_cost": 50,
+      "rents": [
+        4,
+        20,
+        60,
+        180,
+        320,
+        450
+      ]
+    },
+    {
+      "position": 5,
+      "name": "Reading Railroad",
+      "type": "RAILROAD",
+      "price": 200,
+      "mortgage": 100,
+      "rents": [
+        25,
+        50,
+        100,
+        200
+      ]
+    },
+    {
+      "position": 6,
+      "name": "Oriental Avenue",
+      "type": "STREET",
+      "group": "LIGHT_BLUE",
+      "price": 100,
+      "mortgage": 50,
+      "building_cost": 50,
+      "rents": [
+        6,
+        30,
+        90,
+        270,
+        400,
+        550
+      ]
+    },
+    {
+      "position": 8,
+      "name": "Vermont Avenue",
+      "type": "STREET",
+      "group": "LIGHT_BLUE",
+      "price": 100,
+      "mortgage": 50,
+      "building_cost": 50,
+      "rents": [
+        6,
+        30,
+        90,
+        270,
+        400,
+        550
+      ]
+    },
+    {
+      "position": 9,
+      "name": "Connecticut Avenue",
+      "type": "STREET",
+      "group": "LIGHT_BLUE",
+      "price": 120,
+      "mortgage": 60,
+      "building_cost": 50,
+      "rents": [
+        8,
+        40,
+        100,
+        300,
+        450,
+        600
+      ]
+    },
+    {
+      "position": 11,
+      "name": "St. Charles Place",
+      "type": "STREET",
+      "group": "PINK",
+      "price": 140,
+      "mortgage": 70,
+      "building_cost": 100,
+      "rents": [
+        10,
+        50,
+        150,
+        450,
+        625,
+        750
+      ]
+    },
+    {
+      "position": 12,
+      "name": "Electric Company",
+      "type": "UTILITY",
+      "price": 150,
+      "mortgage": 75,
+      "multipliers": [
+        4,
+        10
+      ]
+    },
+    {
+      "position": 13,
+      "name": "States Avenue",
+      "type": "STREET",
+      "group": "PINK",
+      "price": 140,
+      "mortgage": 70,
+      "building_cost": 100,
+      "rents": [
+        10,
+        50,
+        150,
+        450,
+        625,
+        750
+      ]
+    },
+    {
+      "position": 14,
+      "name": "Virginia Avenue",
+      "type": "STREET",
+      "group": "PINK",
+      "price": 160,
+      "mortgage": 80,
+      "building_cost": 100,
+      "rents": [
+        12,
+        60,
+        180,
+        500,
+        700,
+        900
+      ]
+    },
+    {
+      "position": 15,
+      "name": "Pennsylvania Railroad",
+      "type": "RAILROAD",
+      "price": 200,
+      "mortgage": 100,
+      "rents": [
+        25,
+        50,
+        100,
+        200
+      ]
+    },
+    {
+      "position": 16,
+      "name": "St. James Place",
+      "type": "STREET",
+      "group": "ORANGE",
+      "price": 180,
+      "mortgage": 90,
+      "building_cost": 100,
+      "rents": [
+        14,
+        70,
+        200,
+        550,
+        750,
+        950
+      ]
+    },
+    {
+      "position": 18,
+      "name": "Tennessee Avenue",
+      "type": "STREET",
+      "group": "ORANGE",
+      "price": 180,
+      "mortgage": 90,
+      "building_cost": 100,
+      "rents": [
+        14,
+        70,
+        200,
+        550,
+        750,
+        950
+      ]
+    },
+    {
+      "position": 19,
+      "name": "New York Avenue",
+      "type": "STREET",
+      "group": "ORANGE",
+      "price": 200,
+      "mortgage": 100,
+      "building_cost": 100,
+      "rents": [
+        16,
+        80,
+        220,
+        600,
+        800,
+        1000
+      ]
+    },
+    {
+      "position": 21,
+      "name": "Kentucky Avenue",
+      "type": "STREET",
+      "group": "RED",
+      "price": 220,
+      "mortgage": 110,
+      "building_cost": 150,
+      "rents": [
+        18,
+        90,
+        250,
+        700,
+        875,
+        1050
+      ]
+    },
+    {
+      "position": 23,
+      "name": "Indiana Avenue",
+      "type": "STREET",
+      "group": "RED",
+      "price": 220,
+      "mortgage": 110,
+      "building_cost": 150,
+      "rents": [
+        18,
+        90,
+        250,
+        700,
+        875,
+        1050
+      ]
+    },
+    {
+      "position": 24,
+      "name": "Illinois Avenue",
+      "type": "STREET",
+      "group": "RED",
+      "price": 240,
+      "mortgage": 120,
+      "building_cost": 150,
+      "rents": [
+        20,
+        100,
+        300,
+        750,
+        925,
+        1100
+      ]
+    },
+    {
+      "position": 25,
+      "name": "B. & O. Railroad",
+      "type": "RAILROAD",
+      "price": 200,
+      "mortgage": 100,
+      "rents": [
+        25,
+        50,
+        100,
+        200
+      ]
+    },
+    {
+      "position": 26,
+      "name": "Atlantic Avenue",
+      "type": "STREET",
+      "group": "YELLOW",
+      "price": 260,
+      "mortgage": 130,
+      "building_cost": 150,
+      "rents": [
+        22,
+        110,
+        330,
+        800,
+        975,
+        1150
+      ]
+    },
+    {
+      "position": 27,
+      "name": "Ventnor Avenue",
+      "type": "STREET",
+      "group": "YELLOW",
+      "price": 260,
+      "mortgage": 130,
+      "building_cost": 150,
+      "rents": [
+        22,
+        110,
+        330,
+        800,
+        975,
+        1150
+      ]
+    },
+    {
+      "position": 28,
+      "name": "Water Works",
+      "type": "UTILITY",
+      "price": 150,
+      "mortgage": 75,
+      "multipliers": [
+        4,
+        10
+      ]
+    },
+    {
+      "position": 29,
+      "name": "Marvin Gardens",
+      "type": "STREET",
+      "group": "YELLOW",
+      "price": 280,
+      "mortgage": 140,
+      "building_cost": 150,
+      "rents": [
+        24,
+        120,
+        360,
+        850,
+        1025,
+        1200
+      ]
+    },
+    {
+      "position": 31,
+      "name": "Pacific Avenue",
+      "type": "STREET",
+      "group": "GREEN",
+      "price": 300,
+      "mortgage": 150,
+      "building_cost": 200,
+      "rents": [
+        26,
+        130,
+        390,
+        900,
+        1100,
+        1275
+      ]
+    },
+    {
+      "position": 32,
+      "name": "North Carolina Avenue",
+      "type": "STREET",
+      "group": "GREEN",
+      "price": 300,
+      "mortgage": 150,
+      "building_cost": 200,
+      "rents": [
+        26,
+        130,
+        390,
+        900,
+        1100,
+        1275
+      ]
+    },
+    {
+      "position": 34,
+      "name": "Pennsylvania Avenue",
+      "type": "STREET",
+      "group": "GREEN",
+      "price": 320,
+      "mortgage": 160,
+      "building_cost": 200,
+      "rents": [
+        28,
+        150,
+        450,
+        1000,
+        1200,
+        1400
+      ]
+    },
+    {
+      "position": 35,
+      "name": "Short Line",
+      "type": "RAILROAD",
+      "price": 200,
+      "mortgage": 100,
+      "rents": [
+        25,
+        50,
+        100,
+        200
+      ]
+    },
+    {
+      "position": 37,
+      "name": "Park Place",
+      "type": "STREET",
+      "group": "DARK_BLUE",
+      "price": 350,
+      "mortgage": 175,
+      "building_cost": 200,
+      "rents": [
+        35,
+        175,
+        500,
+        1100,
+        1300,
+        1500
+      ]
+    },
+    {
+      "position": 39,
+      "name": "Boardwalk",
+      "type": "STREET",
+      "group": "DARK_BLUE",
+      "price": 400,
+      "mortgage": 200,
+      "building_cost": 200,
+      "rents": [
+        50,
+        200,
+        600,
+        1400,
+        1700,
+        2000
+      ]
+    }
+  ],
+  "cards": {
+    "CHANCE": [
+      {
+        "id": "CH-01",
+        "label": "Avanzar a SALIDA",
+        "effect": "MOVE_TO",
+        "params": {
+          "position": 0,
+          "salary": true
+        }
+      },
+      {
+        "id": "CH-02",
+        "label": "Avanzar a Illinois Avenue",
+        "effect": "MOVE_TO",
+        "params": {
+          "position": 24,
+          "salary": true
+        }
+      },
+      {
+        "id": "CH-03",
+        "label": "Avanzar a St. Charles Place",
+        "effect": "MOVE_TO",
+        "params": {
+          "position": 11,
+          "salary": true
+        }
+      },
+      {
+        "id": "CH-04",
+        "label": "Ir al próximo servicio",
+        "effect": "MOVE_NEAREST",
+        "params": {
+          "type": "UTILITY",
+          "multiplier": 10,
+          "fresh_dice": true
+        }
+      },
+      {
+        "id": "CH-05",
+        "label": "Ir a la próxima estación",
+        "effect": "MOVE_NEAREST",
+        "params": {
+          "type": "RAILROAD",
+          "multiplier": 2
+        }
+      },
+      {
+        "id": "CH-06",
+        "label": "Recibir $50 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 50
+        }
+      },
+      {
+        "id": "CH-07",
+        "label": "Conservar pase libre de cárcel",
+        "effect": "JAIL_CARD",
+        "params": {}
+      },
+      {
+        "id": "CH-08",
+        "label": "Retroceder tres casillas",
+        "effect": "MOVE_BACK",
+        "params": {
+          "spaces": 3
+        }
+      },
+      {
+        "id": "CH-09",
+        "label": "Ir a la cárcel",
+        "effect": "GO_TO_JAIL",
+        "params": {}
+      },
+      {
+        "id": "CH-10",
+        "label": "Pagar reparaciones",
+        "effect": "REPAIRS",
+        "params": {
+          "house": 25,
+          "hotel": 100
+        }
+      },
+      {
+        "id": "CH-11",
+        "label": "Pagar $50 a cada participante",
+        "effect": "PAY_EACH",
+        "params": {
+          "amount": 50
+        }
+      },
+      {
+        "id": "CH-12",
+        "label": "Pagar $15 al banco",
+        "effect": "BANK_DEBIT",
+        "params": {
+          "amount": 15
+        }
+      },
+      {
+        "id": "CH-13",
+        "label": "Avanzar a próxima estación",
+        "effect": "MOVE_NEAREST",
+        "params": {
+          "type": "RAILROAD",
+          "multiplier": 2
+        }
+      },
+      {
+        "id": "CH-14",
+        "label": "Recibir $150 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 150
+        }
+      },
+      {
+        "id": "CH-15",
+        "label": "Avanzar a Boardwalk",
+        "effect": "MOVE_TO",
+        "params": {
+          "position": 39,
+          "salary": true
+        }
+      },
+      {
+        "id": "CH-16",
+        "label": "Pagar $50 al banco",
+        "effect": "BANK_DEBIT",
+        "params": {
+          "amount": 50
+        }
+      }
+    ],
+    "CHEST": [
+      {
+        "id": "CC-01",
+        "label": "Avanzar a SALIDA",
+        "effect": "MOVE_TO",
+        "params": {
+          "position": 0,
+          "salary": true
+        }
+      },
+      {
+        "id": "CC-02",
+        "label": "Recibir $200 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 200
+        }
+      },
+      {
+        "id": "CC-03",
+        "label": "Pagar $50 al banco",
+        "effect": "BANK_DEBIT",
+        "params": {
+          "amount": 50
+        }
+      },
+      {
+        "id": "CC-04",
+        "label": "Recibir $50 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 50
+        }
+      },
+      {
+        "id": "CC-05",
+        "label": "Conservar pase libre de cárcel",
+        "effect": "JAIL_CARD",
+        "params": {}
+      },
+      {
+        "id": "CC-06",
+        "label": "Ir a la cárcel",
+        "effect": "GO_TO_JAIL",
+        "params": {}
+      },
+      {
+        "id": "CC-07",
+        "label": "Recibir $100 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 100
+        }
+      },
+      {
+        "id": "CC-08",
+        "label": "Recibir $20 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 20
+        }
+      },
+      {
+        "id": "CC-09",
+        "label": "Recibir $10 de cada participante",
+        "effect": "COLLECT_EACH",
+        "params": {
+          "amount": 10
+        }
+      },
+      {
+        "id": "CC-10",
+        "label": "Recibir $100 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 100
+        }
+      },
+      {
+        "id": "CC-11",
+        "label": "Pagar $100 al banco",
+        "effect": "BANK_DEBIT",
+        "params": {
+          "amount": 100
+        }
+      },
+      {
+        "id": "CC-12",
+        "label": "Pagar $50 al banco",
+        "effect": "BANK_DEBIT",
+        "params": {
+          "amount": 50
+        }
+      },
+      {
+        "id": "CC-13",
+        "label": "Recibir $25 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 25
+        }
+      },
+      {
+        "id": "CC-14",
+        "label": "Pagar reparaciones",
+        "effect": "REPAIRS",
+        "params": {
+          "house": 40,
+          "hotel": 115
+        }
+      },
+      {
+        "id": "CC-15",
+        "label": "Recibir $10 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 10
+        }
+      },
+      {
+        "id": "CC-16",
+        "label": "Recibir $100 del banco",
+        "effect": "BANK_CREDIT",
+        "params": {
+          "amount": 100
+        }
+      }
+    ]
+  },
+  "taxes": {
+    "4": 200,
+    "38": 100
+  }
+}

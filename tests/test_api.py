@@ -1,0 +1,165 @@
+"""HTTP end-to-end con sesión, CSRF, PIN, idempotencia y recursos offline."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+from monopoly_nfc import create_app
+from monopoly_nfc.db import init_database,check_database
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix="monopoly-http-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.instance=Path(self.temp.name)/"instance"
+        init_database(self.instance)
+        self.app=create_app({"TESTING":True,"INSTANCE_PATH":self.instance})
+        self.client=self.app.test_client()
+        self.seq=0
+        data=self.client.get("/api/v1/session").json
+        self.csrf=data["csrf_token"]
+        self.assertFalse(data["admin_configured"])
+
+    def post(self,path,data=None,*,key=None,origin="http://localhost",csrf=None):
+        self.seq+=1
+        return self.client.post(path,json={} if data is None else data,
+            headers={"Origin":origin,
+                     "X-CSRF-Token":csrf if csrf is not None else self.csrf,
+                     "Idempotency-Key":key or "http-key-%012d"%self.seq})
+
+    def create(self):
+        r=self.post("/api/v1/games",{"profile_id":"DEMO_US_CLASSIC"})
+        self.assertEqual(r.status_code,201,r.json)
+        return r.json["game"]
+
+    def action(self,g,action,data=None,key=None):
+        r=self.post("/api/v1/games/"+g["id"]+"/actions",
+                    {"action":action,"data":data or {},
+                     "expected_version":g["state_version"]},key=key)
+        self.assertEqual(r.status_code,200,r.json)
+        return r.json["game"]
+
+    def test_home_and_assets_only_local(self):
+        for path in ("/","/static/app.css","/static/app.mjs",
+                     "/diagnostics/nfc","/nfc.mjs","/app.mjs","/styles.css"):
+            r=self.client.get(path)
+            self.assertEqual(r.status_code,200,path)
+            self.assertEqual(r.headers["Cache-Control"],"no-store")
+            self.assertIn("default-src 'none'",r.headers["Content-Security-Policy"])
+            self.assertNotIn("Access-Control-Allow-Origin",r.headers)
+            r.close()
+        home=self.client.get("/").data.decode()
+        self.assertIn("Banca virtual de mesa",home)
+        self.assertNotIn("cdn.tailwindcss.com",home)
+
+    def test_csrf_origin_rejected_before_game_mutation(self):
+        path="/api/v1/games"
+        payload={"profile_id":"DEMO_US_CLASSIC"}
+        self.assertEqual(self.client.post(path,json=payload).status_code,403)
+        self.assertEqual(self.post(path,payload,origin="http://evil.invalid").status_code,403)
+        self.assertEqual(self.post(path,payload,csrf="wrong").status_code,403)
+        self.assertIsNone(self.client.get("/api/v1/games/current").json["game"])
+
+    def test_bad_hosts_and_content_type(self):
+        self.assertEqual(self.client.get("/",headers={"Host":"attacker.invalid"}).status_code,400)
+        r=self.client.post("/api/v1/games",data="not JSON",
+          headers={"Origin":"http://localhost","X-CSRF-Token":self.csrf})
+        self.assertEqual(r.status_code,415)
+
+    def test_cannot_create_two_open_games(self):
+        first=self.create()
+        with self.assertRaises(AssertionError):
+            self.create()
+        # Reintento con la misma clave y datos: misma partida.
+        self.assertEqual(self.client.get("/api/v1/games/current").json["game"]["id"],first["id"])
+
+    def test_registration_turn_full_round_trip(self):
+        g=self.create()
+        self.assertEqual(g["status"],"REGISTERING")
+        g=self.action(g,"JOIN",{"name":"Uno","icon":"🚗"})
+        g=self.action(g,"JOIN",{"name":"Dos","icon":"🐈"})
+        g=self.action(g,"START")
+        self.assertEqual(g["status"],"ACTIVE")
+        g=self.action(g,"ROLL",{"die_a":1,"die_b":2})
+        self.assertEqual(g["pending"]["kind"],"MOVE_CONFIRM")
+        g=self.action(g,"CONFIRM_MOVE")
+        self.assertEqual(g["pending"]["kind"],"PURCHASE_DECISION")
+        g=self.action(g,"BUY")
+        self.assertEqual(g["players"][0]["balance"],1440)
+        self.assertTrue(g["physical_actions"])
+        g=self.action(g,"CONFIRM_PHYSICAL",{"physical_id":g["physical_actions"][0]["id"]})
+        g=self.action(g,"END_TURN")
+        self.assertEqual(g["turn_order"],1)
+        self.assertEqual(self.client.get("/api/v1/games/current").json["game"]["state_version"],
+                         g["state_version"])
+
+    def test_retry_does_not_award_extra_funds(self):
+        g=self.create()
+        data={"action":"JOIN","data":{"name":"Gato","icon":"🐈"},
+              "expected_version":g["state_version"]}
+        key="repeat-test-0012345"
+        a=self.post("/api/v1/games/"+g["id"]+"/actions",data,key=key)
+        b=self.post("/api/v1/games/"+g["id"]+"/actions",data,key=key)
+        self.assertEqual(a.json,b.json)
+        self.assertEqual(len(b.json["game"]["players"]),1)
+        self.assertEqual(b.json["game"]["players"][0]["balance"],1500)
+
+    def test_admin_pin_and_verified_backup(self):
+        g=self.create()
+        r=self.post("/api/v1/admin/backup",{})
+        self.assertEqual(r.status_code,403)
+        self.assertEqual(self.post("/api/v1/admin/setup",{"pin":"123"}).status_code,403)
+        r=self.post("/api/v1/admin/setup",{"pin":"345678"})
+        self.assertEqual(r.status_code,200,r.json)
+        backup=self.post("/api/v1/admin/backup",{})
+        self.assertEqual(backup.status_code,200,backup.json)
+        self.assertTrue((self.instance/backup.json["backup_file"]).exists())
+        self.assertEqual(len(backup.json["sha256"]),64)
+
+    def test_admin_required_to_abandon_active_game(self):
+        g=self.create()
+        g=self.action(g,"JOIN",{"name":"Uno","icon":"🚗"})
+        g=self.action(g,"JOIN",{"name":"Dos","icon":"🐈"})
+        g=self.action(g,"START")
+        result=self.post("/api/v1/games/"+g["id"]+"/actions",{
+            "action":"ABANDON","data":{"confirmation":"ABANDONAR"},
+            "expected_version":g["state_version"]})
+        self.assertEqual(result.status_code,403)
+        self.assertEqual(self.post("/api/v1/admin/setup",{"pin":"345678"}).status_code,200)
+        g=self.action(g,"ABANDON",{"confirmation":"ABANDONAR"})
+        self.assertEqual(g["status"],"ABANDONED")
+
+    def test_nfc_resolve_never_mutates_game(self):
+        reserve=self.post("/api/v1/nfc/prepare",{"kind":"PLAYER"})
+        self.assertEqual(reserve.status_code,200,reserve.json)
+        token=reserve.json["payload"]
+        self.assertTrue(token.startswith("MNP:1:J:"))
+        unverified=self.post("/api/v1/nfc/resolve",{"payload":token})
+        self.assertEqual(unverified.status_code,409)
+        active=self.post("/api/v1/nfc/verify",{
+            "tag_id":reserve.json["tag_id"],"payload":token,
+        })
+        self.assertEqual(active.status_code,200)
+        found=self.post("/api/v1/nfc/resolve",{"payload":token})
+        self.assertEqual(found.json["kind"],"PLAYER")
+        self.assertEqual(self.client.get("/api/v1/games/current").json["game"],None)
+
+    def test_invalid_body_and_unknown_profile(self):
+        r=self.post("/api/v1/games",{"profile_id":"../../secret"})
+        self.assertEqual(r.status_code,422)
+        self.assertEqual(self.client.get("/api/v1/games/current").json["game"],None)
+        self.assertEqual(self.client.get("/api/v1/games/notfound").status_code,404)
+
+    def test_sqlite_integrity_after_http_actions(self):
+        g=self.create()
+        for name,icon in [("Uno","🚗"),("Dos","🐈")]:
+            g=self.action(g,"JOIN",{"name":name,"icon":icon})
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+
+if __name__=="__main__":
+    unittest.main()
