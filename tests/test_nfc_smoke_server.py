@@ -58,6 +58,15 @@ class SmokeServerTests(unittest.TestCase):
                 self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
                 self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_phase_label_and_backend_link_are_consistent(self):
+        status, _, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        page = body.decode("utf-8")
+        self.assertIn("Fase 1 · Base implementada", page)
+        self.assertIn("Herramienta NFC desarrollada durante la Fase 0", page)
+        self.assertIn("http://localhost:8081/api/v1/health", page)
+        self.assertIn("las partidas todavía no están implementadas", page)
+
     def test_unknown_file_and_traversal_not_served(self):
         for path in ("/../.git/config", "/README.md", "/data.sqlite", "/missing"):
             with self.subTest(path=path):
