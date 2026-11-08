@@ -19,11 +19,14 @@ const choice = (options, selected) => options.map(([value,label]) =>
   '>' + html(label) + "</option>").join("");
 const server = {
   csrf:null, admin:false, adminConfigured:false, game:null,
-  editions:[], playerCards:[], tab:"game", busy:false,
+  editions:[], playerCards:[], propertyCatalog:[], tab:"game", busy:false,
 };
 let reserved = null;
 try { reserved=JSON.parse(sessionStorage.getItem("monopolynfc.nfc.pending")||"null"); }
 catch {reserved=null;}
+let nfcKind = reserved?.kind || "PROPERTY";
+let selectedPropertyPosition = Number.isInteger(reserved?.position)?reserved.position:null;
+let nfcWriteController = null;
 let scannedPlayerToken = null;
 let themePreference = "system";
 try {themePreference=localStorage.getItem("monopolynfc.theme")||"system";} catch {}
@@ -558,6 +561,78 @@ function renderHistory() {
       '<div class="history-item"><strong>#'+html(e.ordinal)+' · '+html(e.kind)+'</strong>'+
       '<span>'+html(JSON.stringify(e.detail))+'</span></div>').join("")+'</div></div>';
 }
+const nfcTypeNames = {STREET:"Calle",RAILROAD:"Estación",UTILITY:"Servicio"};
+const nfcGroupNames = {
+  BROWN:"Marrón",LIGHT_BLUE:"Celeste",PINK:"Rosa",ORANGE:"Naranja",
+  RED:"Rojo",YELLOW:"Amarillo",GREEN:"Verde",DARK_BLUE:"Azul",
+};
+function canPrepareNfc() {
+  return !server.game || ["REGISTERING","READY","FINISHED","ABANDONED"].includes(server.game.status);
+}
+function selectedNfcProperty() {
+  return server.propertyCatalog.find(p=>p.position===selectedPropertyPosition);
+}
+function renderNfcRegistration() {
+  const props=server.propertyCatalog;
+  const selected=selectedNfcProperty();
+  const canPrepare=canPrepareNfc();
+  const active=props.filter(p=>p.status==="ACTIVE").length;
+  const options=props.map(p=>{
+    const chosen=selectedPropertyPosition===p.position;
+    const tint=colors[p.group] || (p.type==="RAILROAD"?"#64748b":"#39a9ae");
+    const state=p.status==="ACTIVE"?"✓ Registrado":
+      p.status==="RESERVED"?"Pendiente":
+      p.status==="UNREGISTERED"?"Sin etiqueta":"No disponible";
+    const group=nfcGroupNames[p.group]||nfcTypeNames[p.type]||p.type;
+    const disabled=!canPrepare||p.status!=="UNREGISTERED"||
+      Boolean(reserved && (reserved.kind!=="PROPERTY"||reserved.position!==p.position));
+    return '<button type="button" class="nfc-title-option'+(chosen?' selected':'')+
+      '" data-cmd="nfc-select-title" data-pos="'+p.position+'" aria-pressed="'+chosen+
+      '"'+(disabled?' disabled':'')+'>'+
+      '<span class="nfc-title-color" style="background:'+tint+'"></span>'+
+      '<span class="nfc-title-copy"><strong>'+html(p.name)+'</strong>'+
+      '<small>Casilla '+p.position+' · '+html(group)+'</small></span>'+
+      '<span class="nfc-title-state">'+state+'</span></button>';
+  }).join("");
+  const preparedTitle=reserved?.kind==="PROPERTY"
+    ?props.find(p=>p.position===reserved.position)?.name||"Título seleccionado"
+    :"Tarjeta de jugador";
+  return '<section class="card"><h2>Identificación NFC</h2>'+
+    '<p class="muted">Registra una vez las etiquetas físicas; sus asociaciones se conservan entre partidas. Ninguna lectura mueve dinero automáticamente.</p>'+
+    '<div class="row"><span class="pill neutral">Web NFC: '+
+    (window.isSecureContext&&"NDEFReader" in window?"Detectada":"No disponible")+
+    '</span></div>'+
+    (!canPrepare?'<p class="form-note">El alta de etiquetas está deshabilitada durante una partida activa o en pausa.</p>':"")+
+    '<form id="prepare-form">'+
+    '<div><label for="tag-kind">¿Qué vas a registrar?</label>'+
+    '<select name="kind" id="tag-kind"'+(reserved?' disabled':'')+'>'+
+    choice([["PROPERTY","Título de propiedad"],["PLAYER","Tarjeta NFC de jugador"]],nfcKind)+
+    '</select></div>'+
+    (nfcKind==="PROPERTY"?
+      '<div><div class="section-heading"><label id="nfc-titles-label">Selecciona un título</label>'+
+      '<span class="pill neutral">'+active+'/'+props.length+' registrados</span></div>'+
+      '<div class="nfc-titles" role="group" aria-labelledby="nfc-titles-label">'+options+'</div>'+
+      (selected?'<p class="form-note">Elegido: '+html(selected.name)+' · Casilla '+
+        selected.position+'</p>':'<p class="form-note">Toca un título. La franja lateral indica su grupo de color.</p>')+
+      '<input type="hidden" name="position" value="'+(selected?selected.position:"")+'"></div>':
+      '<p class="form-note">La tarjeta servirá para administrar el efectivo y los títulos de cualquier participante durante una partida. No queda asociada a una persona permanente.</p>')+
+    (!reserved?'<button class="secondary full" type="submit"'+
+      (!canPrepare||(nfcKind==="PROPERTY"&&(!selected||selected.status!=="UNREGISTERED"))?' disabled':'')+
+      '>Preparar '+(nfcKind==="PROPERTY"?"etiqueta de este título":"tarjeta de jugador")+'</button>':"")+
+    '</form>'+
+    (reserved?'<div class="nfc-ready"><strong>Lista para escribir: '+html(preparedTitle)+
+      '</strong><p class="form-note">La etiqueta debe estar vacía. Al pulsar escribir, acerca la NFC al teléfono; después retírala y vuelve a acercarla para comprobar el contenido.</p>'+
+      '<button class="primary full" data-cmd="nfc-write"'+
+      (!canPrepare||nfcWriteController?' disabled':'')+
+      '>'+(nfcWriteController?"Esperando etiqueta NFC…":"Escribir y verificar NFC")+'</button>'+
+      '<button class="secondary full" data-cmd="nfc-verify"'+
+      (nfcWriteController||!canPrepare?' disabled':'')+
+      '>Reintentar lectura de verificación</button></div>':"")+
+    '<div class="button-row"><button class="secondary" data-cmd="nfc-inspect">Consultar tarjeta o título</button></div>'+
+    '<a href="/diagnostics/nfc">Abrir diagnóstico NFC de la Fase 0</a>'+
+    '<p class="form-note">No se sobrescriben etiquetas con datos. Necesitas Chrome Android, NFC activado y HTTPS o localhost.</p></section>';
+}
+
 function renderSettings() {
   const cards = server.playerCards || [];
   return '<div class="eyebrow">Controles locales</div><h1>Configuración</h1>'+
@@ -575,24 +650,7 @@ function renderSettings() {
     '<section class="card"><h2>Apariencia</h2><label for="theme-select">Tema</label>'+
     '<select id="theme-select">'+choice([["system","Automático (sistema)"],
       ["dark","Oscuro"],["light","Claro"]],themePreference)+'</select></section>'+
-    '<section class="card"><h2>Identificación NFC</h2>'+
-    '<p class="muted">Una lectura NFC identifica tarjetas; nunca realiza un pago automáticamente. Las etiquetas son clonables.</p>'+
-    '<div class="row"><span class="pill neutral">Web NFC: '+
-    (window.isSecureContext && "NDEFReader" in window?"Detectada":"No disponible")+'</span></div>'+
-    '<form id="prepare-form">'+
-    '<div><label for="tag-kind">Tipo de etiqueta</label>'+
-    '<select name="kind" id="tag-kind">'+choice([["PLAYER","Tarjeta genérica de jugador"],["PROPERTY","Título de propiedad"]])+
-    '</select></div>'+
-    '<div><label for="tag-position">Posición del título (solo propiedades)</label>'+
-    '<input id="tag-position" name="position" type="number" min="0" max="39" placeholder="Ej. 1"></div>'+
-    '<button class="secondary" type="submit">Reservar identificador NFC</button></form>'+
-    (reserved?'<p class="small">Reserva '+html(reserved.tag_id)+
-      ' · '+html(reserved.status)+'</p>'+
-      '<div class="button-row"><button class="primary" data-cmd="nfc-write">Escribir en etiqueta vacía</button>'+
-      '<button class="secondary" data-cmd="nfc-verify">Leer y verificar</button></div>':"")+
-    '<div class="button-row"><button class="secondary" data-cmd="nfc-inspect">Consultar tarjeta o título</button></div>'+
-    '<a href="/diagnostics/nfc">Abrir diagnóstico NFC de la Fase 0</a>'+
-    '<p class="form-note">La escritura no sobrescribe etiquetas ya existentes. Se requiere Chrome Android y NFC activado.</p></section>'+
+    renderNfcRegistration()+
     '<section class="card"><h2>Banquero y respaldos</h2>'+
     (server.adminConfigured?
       '<p class="small muted">PIN configurado. '+(server.admin?"Sesión autorizada durante diez minutos.":"Solicita autorización para acciones administrativas.")+'</p>'+
@@ -640,6 +698,10 @@ function asNumber(form,name) {
   return Number(form.get(name));
 }
 function stopNfc() {
+  if(nfcWriteController) {
+    nfcWriteController.abort();
+    nfcWriteController=null;
+  }
   if(readerSession) {
     readerSession.abort();
     readerSession=null;
@@ -675,6 +737,84 @@ function useNfc(onText) {
       stopNfc();
       tell("No se pudo activar NFC: "+e.name,true);
     }
+  });
+}
+async function verifyPreparedTag() {
+  const entry=reserved;
+  if(!entry) {
+    tell("Primero prepara una etiqueta.",true);
+    return;
+  }
+  useNfc(async text=>{
+    try {
+      if(reserved!==entry)throw new Error("Cambió la reserva NFC. Reinicia la verificación.");
+      if(text!==entry.payload)throw new Error(
+        "La etiqueta leída no contiene el identificador esperado. No se ha registrado.");
+      const verified=await api("/api/v1/nfc/verify",{
+        method:"POST",body:{tag_id:entry.tag_id,payload:text},
+      });
+      if(verified.status!=="ACTIVE")throw new Error(
+        "El servidor no ha confirmado la activación de la etiqueta.");
+      const title=entry.kind==="PROPERTY"?
+        server.propertyCatalog.find(p=>p.position===entry.position)?.name||"Título de propiedad":
+        "Tarjeta de jugador";
+      reserved=null;
+      try {sessionStorage.removeItem("monopolynfc.nfc.pending");}catch {}
+      try {
+        const edition=server.editions.find(e=>e.mode==="DEMO")?.id;
+        if(edition)server.propertyCatalog=(
+          await api("/api/v1/nfc/properties/"+encodeURIComponent(edition))).properties;
+        server.playerCards=(await api("/api/v1/nfc/player-cards")).cards;
+      } catch {
+        tell("Etiqueta verificada; vuelve a cargar la página si no aparece en el catálogo.");
+      }
+      render();
+      const modal=$("#nfc-result-modal");
+      $("#nfc-result-title").textContent="Etiqueta NFC guardada";
+      $("#nfc-result-description").textContent=entry.kind==="PROPERTY"?
+        '«'+title+'» (casilla '+entry.position+') se escribió y verificó correctamente en la etiqueta NFC.':
+        "Tarjeta de jugador escrita y verificada. Podrás reutilizarla en próximas partidas.";
+      if(modal?.showModal)modal.showModal();
+      else tell($("#nfc-result-description").textContent);
+    } catch(error) {tell(error.message,true);}
+  });
+}
+function writePreparedTag() {
+  const entry=reserved;
+  if(!entry||nfcWriteController) return;
+  if(!canPrepareNfc()||!window.isSecureContext||typeof NDEFReader!=="function") {
+    tell("No está permitido escribir ahora o Web NFC no está disponible.",true);
+    return;
+  }
+  stopNfc();
+  const controller=new AbortController();
+  nfcWriteController=controller;
+  let writing;
+  try {
+    // write() se invoca directamente desde el botón: Chrome Android
+    // necesita activación del usuario. overwrite:false evita perder datos.
+    writing=new NDEFReader().write(
+      {records:[{recordType:"text",data:entry.payload,lang:"es-MX"}]},
+      {overwrite:false,signal:controller.signal});
+  }catch(error){
+    nfcWriteController=null;
+    tell("No se pudo iniciar la escritura NFC: "+error.name,true);
+    return;
+  }
+  tell("Acerca una etiqueta NFC vacía al teléfono para escribirla.");
+  render();
+  Promise.resolve(writing).then(()=>{
+    if(nfcWriteController!==controller)return;
+    nfcWriteController=null;
+    tell("Escritura completada. Retira la etiqueta y vuelve a acercarla para verificar.");
+    render();
+    verifyPreparedTag();
+  }).catch(error=>{
+    if(nfcWriteController!==controller)return;
+    nfcWriteController=null;
+    render();
+    tell("No se ha confirmado la escritura NFC ("+error.name+
+      "). Comprueba que la etiqueta esté vacía y reintenta.",true);
   });
 }
 document.addEventListener("visibilitychange",()=>{
@@ -768,29 +908,19 @@ document.addEventListener("click",async event=>{
       scanNextAuthorization();
     } else if(cmd==="auth-cancel") {
       pendingAuthorization=null;stopNfc();render();
+    } else if(cmd==="nfc-select-title") {
+      const pos=Number(button.dataset.pos);
+      const selected=server.propertyCatalog.find(p=>p.position===pos);
+      if(!selected||selected.status!=="UNREGISTERED")return;
+      if(reserved)throw new Error("Finaliza primero la etiqueta NFC pendiente.");
+      selectedPropertyPosition=pos;
+      render();
     } else if(cmd==="nfc-write") {
-      if(!reserved)throw new Error("Reserva una etiqueta antes de escribir");
-      if(!window.isSecureContext||typeof NDEFReader!=="function")throw new Error("Web NFC no disponible");
-      if(!confirm("Acerca SOLO una etiqueta NFC VACÍA. No se sobrescribirán datos."))return;
-      const reader=new NDEFReader();
-      // Debe invocarse directamente desde una interacción de usuario.
-      await reader.write({records:[{recordType:"text",data:reserved.payload,lang:"es-MX"}]},
-        {overwrite:false});
-      tell("Chrome confirmó escritura. Retira la etiqueta y pulsa Leer y verificar.");
+      writePreparedTag();
     } else if(cmd==="nfc-verify") {
-      if(!reserved)throw new Error("Primero reserva y escribe una etiqueta");
-      useNfc(async text=>{
-        try {
-          const result=await api("/api/v1/nfc/verify",{method:"POST",body:{
-            tag_id:reserved.tag_id,payload:text,
-          }});
-          tell("Etiqueta verificada: "+result.kind+" · "+result.status);
-          reserved=null;
-          try{sessionStorage.removeItem("monopolynfc.nfc.pending");}catch{}
-          try{server.playerCards=(await api("/api/v1/nfc/player-cards")).cards;}catch{}
-          render();
-        }catch(error){tell(error.message,true);}
-      });
+      verifyPreparedTag();
+    } else if(cmd==="close-nfc-dialog") {
+      $("#nfc-result-modal")?.close();
     } else if(cmd==="nfc-inspect") {
       useNfc(async text=>{
         try {
@@ -808,6 +938,11 @@ document.addEventListener("click",async event=>{
   }catch(error){tell(error.message,true);}
 });
 document.addEventListener("change",event=>{
+  if(event.target.id==="tag-kind") {
+    nfcKind=event.target.value;
+    render();
+    return;
+  }
   if(event.target.id==="theme-select") {
     themePreference=event.target.value;
     try{localStorage.setItem("monopolynfc.theme",themePreference);}catch{}
@@ -835,16 +970,28 @@ document.addEventListener("submit",async event=>{
   } else if(form.id==="bid-form") {
     await run("BID",{player_id:String(data.get("player_id")),amount:asNumber(data,"amount")});
   } else if(form.id==="prepare-form") {
-    const kind=String(data.get("kind"));
+    if(reserved){tell("Termina primero la etiqueta pendiente.",true);return;}
+    const kind=nfcKind;
     const payload={kind};
     if(kind==="PROPERTY") {
+      const selected=selectedNfcProperty();
+      if(!selected||selected.status!=="UNREGISTERED") {
+        tell("Selecciona un título sin etiqueta registrada.",true);
+        return;
+      }
       payload.edition_id=server.editions.find(x=>x.mode==="DEMO")?.id;
-      payload.position=asNumber(data,"position");
+      payload.position=selected.position;
     }
     await mutate("/api/v1/nfc/prepare",payload,result=>{
       reserved=result;
+      nfcKind=result.kind;
+      if(result.kind==="PROPERTY") {
+        selectedPropertyPosition=result.position;
+        const property=server.propertyCatalog.find(p=>p.position===result.position);
+        if(property){property.status=result.status;property.tag_id=result.tag_id;}
+      }
       try{sessionStorage.setItem("monopolynfc.nfc.pending",JSON.stringify(result));}catch{}
-      tell("Identificador reservado. Pulsa Escribir y usa una etiqueta vacía.");
+      tell("Identificador preparado. Pulsa «Escribir y verificar NFC» y acerca una etiqueta vacía.");
     });
   } else if(form.id==="admin-setup") {
     await mutate("/api/v1/admin/setup",{pin:String(data.get("pin"))},result=>{
@@ -872,6 +1019,12 @@ async function init() {
     server.editions=editions.editions;
     server.game=current.game;
     server.playerCards=cards.cards;
+    const editionId=server.editions.find(e=>e.mode==="DEMO")?.id;
+    server.propertyCatalog=editionId?
+      (await api("/api/v1/nfc/properties/"+encodeURIComponent(editionId))).properties:[];
+    if(reserved?.kind==="PROPERTY" && !Number.isInteger(reserved.position)) {
+      selectedPropertyPosition=server.propertyCatalog.find(p=>p.tag_id===reserved.tag_id)?.position??null;
+    }
     render();
   }catch(error){
     app.innerHTML='<section class="card warn"><h1>Servidor local no disponible</h1>'+

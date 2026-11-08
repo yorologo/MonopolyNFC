@@ -178,6 +178,47 @@ class ApiTests(unittest.TestCase):
         g=self.action(g,"ABANDON",{"confirmation":"ABANDONAR"})
         self.assertEqual(g["status"],"ABANDONED")
 
+    def test_property_catalog_and_registration_during_setup(self):
+        path="/api/v1/nfc/properties/DEMO_US_CLASSIC"
+        first=self.client.get(path)
+        self.assertEqual(first.status_code,200)
+        titles=first.json["properties"]
+        self.assertEqual(len(titles),28)
+        self.assertEqual(titles[0]["name"],"Mediterranean Avenue")
+        self.assertEqual(titles[0]["group"],"BROWN")
+        self.assertEqual(titles[0]["status"],"UNREGISTERED")
+        self.assertFalse(any("token" in p or "payload" in p for p in titles))
+        self.assertEqual(self.client.get(
+            "/api/v1/nfc/properties/INVALID_PROFILE").status_code,422)
+
+        game=self.create()  # REGISTERING: todavía se pueden preparar etiquetas.
+        prepared=self.post("/api/v1/nfc/prepare",{
+            "kind":"PROPERTY","edition_id":"DEMO_US_CLASSIC","position":3})
+        self.assertEqual(prepared.status_code,200,prepared.json)
+        self.assertEqual(prepared.json["position"],3)
+        self.assertEqual(prepared.json["status"],"RESERVED")
+        self.assertEqual(next(p for p in self.client.get(path).json["properties"]
+                              if p["position"]==3)["status"],"RESERVED")
+        verified=self.post("/api/v1/nfc/verify",{
+            "tag_id":prepared.json["tag_id"],"payload":prepared.json["payload"]})
+        self.assertEqual(verified.status_code,200,verified.json)
+        refreshed=next(p for p in self.client.get(path).json["properties"]
+                       if p["position"]==3)
+        self.assertEqual(refreshed["status"],"ACTIVE")
+        self.assertEqual(refreshed["tag_id"],prepared.json["tag_id"])
+        self.assertNotIn(prepared.json["payload"],str(self.client.get(path).json))
+        duplicate=self.post("/api/v1/nfc/prepare",{
+            "kind":"PROPERTY","edition_id":"DEMO_US_CLASSIC","position":3})
+        self.assertEqual(duplicate.status_code,409,duplicate.json)
+
+        game=self.action(game,"JOIN",{"name":"Uno","icon":"🚗"})
+        game=self.action(game,"JOIN",{"name":"Dos","icon":"🎩"})
+        game=self.action(game,"START")
+        active=self.post("/api/v1/nfc/prepare",{"kind":"PLAYER"})
+        self.assertEqual(active.status_code,409,active.json)
+        self.assertEqual(active.json["code"],"GAME_LOCKED")
+        self.assertEqual(len(self.client.get(path).json["properties"]),28)
+
     def test_nfc_resolve_never_mutates_game(self):
         reserve=self.post("/api/v1/nfc/prepare",{"kind":"PLAYER"})
         self.assertEqual(reserve.status_code,200,reserve.json)

@@ -21,8 +21,31 @@ def _now():
 
 def _can_prepare(conn):
     if conn.execute("""SELECT 1 FROM games WHERE status IN
-        ('REGISTERING','READY','ACTIVE','PAUSED') LIMIT 1""").fetchone():
-        raise GameError("GAME_LOCKED", "La preparación normal NFC está bloqueada durante una partida")
+        ('ACTIVE','PAUSED') LIMIT 1""").fetchone():
+        raise GameError("GAME_LOCKED", "La preparación NFC está bloqueada durante una partida activa")
+
+
+def list_property_catalog(edition_id: str, instance=DEFAULT_INSTANCE) -> dict:
+    """Los 28 títulos del perfil, con estado NFC; nunca devuelve tokens NDEF."""
+    profile = load_profile(edition_id)
+    conn = connect(instance, readonly=True)
+    try:
+        linked = {row["position"]: dict(row) for row in conn.execute("""
+            SELECT l.position, t.id AS tag_id, t.status
+            FROM property_tag_links l JOIN nfc_tags t ON t.id=l.nfc_tag_id
+            WHERE l.edition_id=? AND l.active=1""", (edition_id,))}
+    finally:
+        conn.close()
+    properties = []
+    for prop in sorted(profile["properties"], key=lambda p: p["position"]):
+        tag = linked.get(prop["position"])
+        properties.append({
+            "position": prop["position"], "name": prop["name"],
+            "type": prop["type"], "group": prop.get("group"),
+            "status": tag["status"] if tag else "UNREGISTERED",
+            "tag_id": tag["tag_id"] if tag else None,
+        })
+    return {"edition_id": edition_id, "properties": properties}
 
 
 def prepare(kind: str, request_key: str, edition_id: str | None = None,
@@ -54,7 +77,8 @@ def prepare(kind: str, request_key: str, edition_id: str | None = None,
                 raise GameError("IDEMPOTENCY_CONFLICT","Esta reserva pertenece a otro título")
             value="MNP:1:"+("J" if kind=="PLAYER" else "P")+":"+record["token"]
             conn.commit()
-            return {"tag_id":tag_id,"payload":value,"status":record["status"],"kind":kind}
+            return {"tag_id":tag_id,"payload":value,"status":record["status"],
+                    "kind":kind,"edition_id":edition_id,"position":position}
         if kind == "PROPERTY" and conn.execute("""SELECT 1 FROM property_tag_links
             WHERE edition_id=? AND position=? AND active=1""",(edition_id,position)).fetchone():
             raise GameError("PROPERTY_TAG_IN_USE","Este título ya posee una etiqueta activa")
@@ -67,7 +91,8 @@ def prepare(kind: str, request_key: str, edition_id: str | None = None,
                 ("link-"+secrets.token_hex(10),edition_id,position,tag_id))
         conn.commit()
         return {"tag_id":tag_id,"payload":"MNP:1:"+("J" if kind=="PLAYER" else "P")+":"+token,
-                "status":"RESERVED","kind":kind}
+                "status":"RESERVED","kind":kind,
+                "edition_id":edition_id,"position":position}
     except sqlite3.IntegrityError as exc:
         conn.rollback()
         raise GameError("TAG_ALREADY_LINKED","Etiqueta o título duplicado") from exc

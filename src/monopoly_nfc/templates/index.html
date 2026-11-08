@@ -37,6 +37,12 @@
       <button type="button" data-tab="history" aria-label="Historial">🕘<span>Historial</span></button>
       <button type="button" data-tab="settings" aria-label="Más opciones">⚙️<span>Más</span></button>
     </nav>
+    <dialog id="nfc-result-modal" class="nfc-result-modal" aria-labelledby="nfc-result-title" aria-describedby="nfc-result-description">
+      <div class="nfc-result-icon" aria-hidden="true">✓</div>
+      <h2 id="nfc-result-title">Etiqueta NFC guardada</h2>
+      <p id="nfc-result-description"></p>
+      <button class="primary full" type="button" data-cmd="close-nfc-dialog">Entendido</button>
+    </dialog>
     <footer class="footer">Solo dinero ficticio de Monopoly · Datos locales en Termux · Sin conexión a internet requerida</footer>
   </div>
 </body>

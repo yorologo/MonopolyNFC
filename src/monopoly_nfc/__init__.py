@@ -17,9 +17,9 @@ from .catalog import ProfileError, list_profiles
 from .db import DEFAULT_INSTANCE, DatabaseError, backup_database, check_database
 from .engine import GameError, create_game, current_game, execute, get_game
 from .nfc import (prepare as prepare_nfc, resolve as resolve_nfc,
-                  verify as verify_nfc, list_player_cards)
+                  verify as verify_nfc, list_player_cards, list_property_catalog)
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 SMOKE = Path(__file__).resolve().parents[2] / "scripts" / "nfc-smoke"
 
 
@@ -192,6 +192,10 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.get("/api/v1/nfc/player-cards", provide_automatic_options=False)
     def nfc_player_cards():
         return jsonify({"cards":list_player_cards(instance)})
+
+    @app.get("/api/v1/nfc/properties/<edition_id>", provide_automatic_options=False)
+    def nfc_property_catalog(edition_id):
+        return jsonify(list_property_catalog(edition_id, instance))
 
     @app.post("/api/v1/nfc/prepare", provide_automatic_options=False)
     def nfc_prepare():

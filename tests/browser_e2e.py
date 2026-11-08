@@ -169,6 +169,65 @@ def run():
             assert width["scroll"]<=width["inner"]+3,width
             print("MOBILE_WIDTH=PASS",width)
 
+            # Selección por nombre/color, escritura NFC automática al acercar
+            # la etiqueta y verificación de relectura. El hardware se SIMULA.
+            cdp.eval("""window.NDEFReader=class {
+              constructor(){this.listeners={};}
+              addEventListener(kind,callback){this.listeners[kind]=callback;}
+              async write(message,options){
+                window.__testNfcWritten=message.records[0].data;
+                window.__testNfcOverwrite=options.overwrite;
+              }
+              async scan(options){
+                setTimeout(()=>{
+                  if(!options.signal.aborted && this.listeners.reading){
+                    this.listeners.reading({message:{records:[{
+                      recordType:'text',encoding:'utf-8',
+                      data:new TextEncoder().encode(window.__testNfcCorruptRead?
+                        'MNP:1:P:00000000000000000000000000000000':
+                        window.__testNfcWritten)
+                    }]}});
+                  }
+                },80);
+              }
+            };""")
+            cdp.click('[data-tab=settings]')
+            eventually(lambda:cdp.eval('document.querySelectorAll(".nfc-title-option").length===28'),
+                       "catálogo de los 28 títulos")
+            assert cdp.eval('Boolean(document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"] .nfc-title-color\'))')
+            assert cdp.eval('!Boolean(document.querySelector("#tag-position"))')
+            assert '#9c634a' in cdp.eval('document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"] .nfc-title-color\').getAttribute("style")')
+            mobile=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
+            assert mobile["scroll"]<=mobile["inner"]+3,("NFC catalog overflow",mobile)
+            cdp.click('[data-cmd=nfc-select-title][data-pos="1"]')
+            eventually(lambda:cdp.eval('document.body.innerText.includes("Mediterranean Avenue · Casilla 1")'),
+                       "nombre de propiedad seleccionada")
+            cdp.submit('#prepare-form')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=nfc-write]"))'),
+                       "etiqueta NFC reservada")
+            cdp.eval("window.__testNfcCorruptRead=true")
+            cdp.click('[data-cmd=nfc-write]')
+            eventually(lambda:cdp.eval('document.querySelector("#notice").innerText.includes("no contiene el identificador esperado")'),
+                       "rechazo de lectura NFC equivocada")
+            assert not cdp.eval('document.querySelector("#nfc-result-modal").open')
+            pending=requests.get(url+'/api/v1/nfc/properties/DEMO_US_CLASSIC',timeout=3).json()['properties']
+            assert next(p for p in pending if p['position']==1)['status']=='RESERVED'
+            print("PROPERTY_WRONG_TAG_NO_FALSE_SUCCESS=PASS")
+            cdp.eval("window.__testNfcCorruptRead=false")
+            cdp.click('[data-cmd=nfc-verify]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#nfc-result-modal[open]"))'),
+                       "modal tras relectura verificada")
+            assert 'Mediterranean Avenue' in cdp.eval('document.querySelector("#nfc-result-description").innerText')
+            assert cdp.eval('window.__testNfcOverwrite') is False
+            catalog=requests.get(url+'/api/v1/nfc/properties/DEMO_US_CLASSIC',timeout=3).json()['properties']
+            assert len(catalog)==28 and next(p for p in catalog if p['position']==1)['status']=='ACTIVE'
+            assert all('payload' not in p and 'token' not in p for p in catalog)
+            cdp.click('[data-cmd=close-nfc-dialog]')
+            assert not cdp.eval('document.querySelector("#nfc-result-modal").open')
+            assert cdp.eval('document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"]\').disabled')
+            print('PROPERTY_CATALOG_COLOR_WRITE_VERIFY_MODAL=PASS')
+            cdp.click('[data-tab=game]')
+
             cdp.click('[data-cmd=new-game]')
             eventually(lambda:cdp.eval('Boolean(document.querySelector("#join-form"))'),
                        "registro de jugadores")
@@ -247,6 +306,7 @@ def run():
             print("BANKER_PIN_AND_BACKUP_UI=PASS")
 
             # El alta NFC se debe rechazar mientras hay una partida activa.
+            cdp.fill("#tag-kind","PLAYER")
             cdp.submit("#prepare-form")
             eventually(lambda:cdp.eval('document.querySelector("#notice").innerText.includes("bloqueada durante una partida")'),
                        "bloqueo de alta NFC durante partida")

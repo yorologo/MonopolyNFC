@@ -25,6 +25,10 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
   hipotecas, intereses de títulos heredados, cartas de cárcel y subastas
   obligatorias si quedan dos o más participantes; turno del eliminado omitido.
   Acciones físicas pendientes siguen requiriendo confirmación.
+- Alta guiada NFC desde Más: catálogo de los 28 títulos con franja de color,
+  estado registrado/pendiente, protección contra sobrescritura y diálogo de
+  éxito únicamente después de verificar la relectura. Compatible con
+  preparación de partida (REGISTERING); bloqueado durante juego activo.
 - NFC NDEF J y P permanentes: reserva/activación mediante relectura y
   consulta. La tarjeta J identifica material físico, no a una persona; se
   asigna temporalmente a un participante y ficha en cada partida. El modo NFC

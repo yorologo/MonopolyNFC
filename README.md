@@ -75,6 +75,29 @@ Los cobros se confirman desde acciones contextualizadas, nunca por acercar
 una etiqueta accidentalmente. La aplicación no detecta por sí sola los dados,
 la carta robada ni el movimiento real de las piezas.
 
+### Alta guiada de títulos y tarjetas NFC
+
+En **Más → Identificación NFC**, elige **Título de propiedad** para ver
+los 28 títulos del perfil de edición. Cada fila muestra el nombre, número
+de casilla, grupo y una pequeña franja de color; el catálogo indica qué
+etiquetas ya están registradas.
+
+Selecciona el título, pulsa **Preparar etiqueta de este título** y después
+**Escribir y verificar NFC**. Chrome espera a que acerques una etiqueta
+NDEF vacía y escribe su identificador con `overwrite: false` para no borrar
+datos existentes. Al terminar, retira y vuelve a acercar la etiqueta:
+**solo después de releer el mismo identificador y obtener confirmación del
+servidor** aparece «Etiqueta NFC guardada», con el nombre del título.
+Si la lectura no coincide o se interrumpe, la reserva se conserva para
+reintentar la verificación; nunca se indica éxito sin evidencia.
+
+Puedes elegir **Tarjeta NFC de jugador** en el mismo selector: se registra
+una tarjeta reutilizable sin asociarla permanentemente a una persona.
+El registro está permitido **antes de comenzar la partida y durante
+REGISTERING**, pero bloqueado en ACTIVE/PAUSED. Las pruebas de escritura y
+lectura hasta ahora son simuladas en Chromium; falta validarlas físicamente
+en Chrome Android.
+
 ### Tarjetas permanentes, participantes temporales
 
 Una tarjeta **J** es una tarjeta física reutilizable del juego, no una identidad
