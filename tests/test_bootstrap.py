@@ -32,8 +32,8 @@ class BootstrapTests(unittest.TestCase):
 
     def test_explicit_initialization_and_permissions(self):
         info = init_database(self.instance)
-        self.assertEqual(info["schema_version"], 2)
-        self.assertEqual(info["migration_count"], 2)
+        self.assertEqual(info["schema_version"], 3)
+        self.assertEqual(info["migration_count"], 3)
         self.assertEqual(info["sqlite_integrity"], "ok")
         self.assertEqual(stat.S_IMODE(self.instance.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((self.instance / DATABASE_NAME).stat().st_mode), 0o600)
@@ -53,7 +53,7 @@ class BootstrapTests(unittest.TestCase):
             conn.close()
         self.assertEqual(first, second)
         self.assertEqual(applied_before, applied_after)
-        self.assertEqual(len(applied_after), 2)
+        self.assertEqual(len(applied_after), 3)
 
     def test_wal_and_foreign_keys_read_only(self):
         init_database(self.instance)
@@ -119,7 +119,7 @@ class BootstrapTests(unittest.TestCase):
         response = client.get("/api/v1/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["status"], "ready")
-        self.assertEqual(response.json["database"]["schema_version"], 2)
+        self.assertEqual(response.json["database"]["schema_version"], 3)
         self.assertIs(response.json["gameplay_available"], True)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])

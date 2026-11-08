@@ -16,9 +16,10 @@ from .admin import AdminError, configured, session_active, setup_pin, verify_pin
 from .catalog import ProfileError, list_profiles
 from .db import DEFAULT_INSTANCE, DatabaseError, backup_database, check_database
 from .engine import GameError, create_game, current_game, execute, get_game
-from .nfc import prepare as prepare_nfc, resolve as resolve_nfc, verify as verify_nfc
+from .nfc import (prepare as prepare_nfc, resolve as resolve_nfc,
+                  verify as verify_nfc, list_player_cards)
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 SMOKE = Path(__file__).resolve().parents[2] / "scripts" / "nfc-smoke"
 
 
@@ -169,7 +170,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.post("/api/v1/games", provide_automatic_options=False)
     def new_game():
         data=body()
-        game = create_game(data.get("profile_id"), request.headers.get("Idempotency-Key",""), instance)
+        game = create_game(data.get("profile_id"), request.headers.get("Idempotency-Key",""),
+                           instance, require_player_cards=data.get("require_player_cards",False))
         return jsonify({"game":game}), 201
 
     @app.post("/api/v1/games/<game_id>/actions", provide_automatic_options=False)
@@ -186,6 +188,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                         request.headers.get("Idempotency-Key",""),
                         data.get("expected_version"),instance)
         return jsonify({"game":outcome})
+
+    @app.get("/api/v1/nfc/player-cards", provide_automatic_options=False)
+    def nfc_player_cards():
+        return jsonify({"cards":list_player_cards(instance)})
 
     @app.post("/api/v1/nfc/prepare", provide_automatic_options=False)
     def nfc_prepare():

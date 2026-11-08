@@ -23,9 +23,11 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
   simple y obligaciones por deudas.
 - Insolvencia asistida DEMO y cola de subastas al banco en determinadas
   condiciones; acciones físicas pendientes y confirmadas.
-- NFC NDEF J y P: reserva/activación mediante relectura, identificación
-  contextual de consulta y vinculación opcional de J en registro DEMO.
-- SQLite con FK, WAL, 2 migraciones comprobadas, libro mayor de dos
+- NFC NDEF J y P permanentes: reserva/activación mediante relectura y
+  consulta. La tarjeta J identifica material físico, no a una persona; se
+  asigna temporalmente a un participante y ficha en cada partida. El modo NFC
+  exige una tarjeta J única por participante; la DEMO sin tarjetas se conserva.
+- SQLite con FK, WAL, 3 migraciones comprobadas, libro mayor de dos
   asientos, clave causal, versionado optimista, idempotencia, API y
   recuperación, backups online verificados y restauración offline con staging.
 - Servidor Waitress loopback, control de Origin/Host/CSRF, cookie y PIN
@@ -33,6 +35,28 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
 
 **Importante:** estas pruebas incluyen simulación de acciones y API, pero no
 acreditan una partida completa con piezas ni comprobación de Web NFC físico.
+
+## Modelo de identidad y material NFC (8 de noviembre de 2026)
+
+La fuente de verdad permanente es el inventario `nfc_tags`, junto con
+`property_tag_links` y el catálogo de edición versionado. Una tarjeta NFC
+J es un **objeto reutilizable del Monopoly**, no un usuario ni un monedero
+con dinero independiente. `game_players` conserva `game_id`, ficha, nombre
+local, `nfc_tag_id` opcional o exigido y el saldo de `accounts`; los títulos
+`game_properties` también son propios de `game_id`. No hay perfiles
+personales globales.
+
+La tercera migración incorpora `games.require_player_cards`: 0 permite
+DEMO sin NFC y mantiene partidas existentes; 1 obliga a vincular tarjetas
+J activas, distintas por partida, antes de iniciar. Los identificadores
+permanentes se reutilizan al finalizar una partida, pero se crean nuevos
+participantes y saldos. La API de inventario no devuelve el texto NDEF.
+
+Regresiones: cambio de participante y ficha utilizando las mismas dos tarjetas
+entre dos partidas, rechazo de tarjeta duplicada dentro de una partida,
+impedimento de iniciar sin tarjetas, preservación del catálogo P, copia
+consistente y migración de v2 a v3. El recorrido Chromium reproduce dos
+participantes con tarjetas **NFC simuladas**, sin alegar contacto físico.
 
 ## QA autónoma del 8 de noviembre de 2026
 

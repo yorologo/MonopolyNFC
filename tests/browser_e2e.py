@@ -23,6 +23,7 @@ from websockets.sync.client import connect
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
 from monopoly_nfc.db import init_database, check_database  # noqa: E402
+from monopoly_nfc.nfc import prepare, verify  # noqa: E402
 
 
 def free_port():
@@ -102,6 +103,13 @@ def run():
         base=Path(temp)
         instance=base/"instance"
         init_database(instance)
+        # Las tarjetas son equipamiento permanente; sus tokens de prueba no
+        # salen del directorio temporal ni corresponden a hardware real.
+        physical_cards=[]
+        for idx in (1,2):
+            card=prepare("PLAYER",f"chromium-card-test-{idx:012d}",instance=instance)
+            verify(card["tag_id"],card["payload"],instance)
+            physical_cards.append(card)
         port=free_port()
         url=f"http://localhost:{port}"
         env=os.environ.copy()
@@ -276,6 +284,65 @@ def run():
                        "recuperación tras reiniciar Waitress")
             assert requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]["id"]==test_game["id"]
             print("SERVER_RESTART_RECOVERY=PASS")
+
+            # Terminar la primera DEMO y comenzar otra donde tarjetas NFC
+            # sean obligatorias. Solo se simula el lector; el motor/API son reales.
+            cdp.click('[data-tab=settings]')
+            cdp.eval('window.prompt=()=> "ABANDONAR"')
+            cdp.click('[data-cmd=abandon]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=reset-game]"))'),
+                       "partida anterior archivada")
+            cdp.click('[data-cmd=reset-game]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=new-game-nfc]"))'),
+                       "inicio nueva partida con NFC")
+            cdp.click('[data-cmd=new-game-nfc]')
+            eventually(lambda:cdp.eval('document.body.innerText.includes("Tarjeta NFC obligatoria")'),
+                       "modo con tarjetas elegido")
+            print("NFC_GAME_MODE_UI=PASS")
+
+            # Simulación de eventos de escaneo NDEF; no sustituye leer
+            # etiquetas físicas en Chrome Android.
+            fake_reader = """window.NDEFReader=class {
+              constructor(){this.listeners={};}
+              addEventListener(kind,callback){this.listeners[kind]=callback;}
+              async scan(options){
+                setTimeout(()=>{
+                  if (!options.signal.aborted && this.listeners.reading) {
+                    this.listeners.reading({message:{records:[{
+                      recordType:'text',encoding:'utf-8',
+                      data:new TextEncoder().encode(window.__testCardText)
+                    }]}});
+                  }
+                },80);
+              }
+            };"""
+            cdp.eval(fake_reader)
+            for i,(label,icon) in enumerate((("Nueva persona 1","🚢"),("Nueva persona 2","🐕"))):
+                cdp.eval("window.__testCardText="+json.dumps(physical_cards[i]["payload"]))
+                cdp.click('[data-cmd=scan-player]')
+                eventually(lambda:cdp.eval(
+                    'document.body.innerText.includes("Tarjeta NFC leída para el participante actual")'),
+                    "lectura NFC simulada "+str(i+1))
+                cdp.fill("#new-name",label)
+                cdp.fill("#new-icon",icon)
+                cdp.submit("#join-form")
+                eventually(lambda i=i:cdp.eval(
+                    f'document.querySelectorAll(".player").length==={i+1}'),
+                    "alta con tarjeta "+str(i+1))
+            cdp.click('[data-cmd=start-game]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
+                       "juego NFC iniciado")
+            new_game=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert new_game["require_player_cards"] is True
+            assert new_game["id"]!=test_game["id"]
+            assert [p["name"] for p in new_game["players"]]==[
+                "Nueva persona 1","Nueva persona 2"]
+            assert [p["card_id"] for p in new_game["players"]]==[
+                c["tag_id"] for c in physical_cards]
+            assert [p["balance"] for p in new_game["players"]]==[1500,1500]
+            assert all(p["card_id"] for p in new_game["players"])
+            assert not any(c["payload"] in str(new_game) for c in physical_cards)
+            print("CARD_REUSE_PER_GAME_UI_SIMULATION=PASS")
             if cdp.exceptions:
                 raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")

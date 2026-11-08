@@ -131,3 +131,29 @@ def resolve(payload: str, instance=DEFAULT_INSTANCE) -> dict:
         return reply
     finally:
         conn.close()
+
+
+def list_player_cards(instance=DEFAULT_INSTANCE) -> list[dict]:
+    """Inventario permanente, con asignación únicamente para la partida abierta.
+
+    Las etiquetas no tienen propietario permanente ni saldo. Tampoco se
+    devuelve el texto NDEF que permitiría clonar una tarjeta.
+    """
+    conn = connect(instance, readonly=True)
+    try:
+        rows = conn.execute("""SELECT t.id, t.status,
+            (SELECT p.id FROM game_players p
+             JOIN games g ON p.game_id=g.id
+             WHERE p.nfc_tag_id=t.id AND
+                   g.status IN ('REGISTERING','READY','ACTIVE','PAUSED')
+             LIMIT 1) AS assigned_player_id
+            FROM nfc_tags t WHERE t.kind='PLAYER'
+            ORDER BY t.created_at, t.id""")
+        return [
+            {"card_id": row["id"], "status": row["status"],
+             "assigned_player_id": row["assigned_player_id"],
+             "available": row["status"]=="ACTIVE" and row["assigned_player_id"] is None}
+            for row in rows
+        ]
+    finally:
+        conn.close()

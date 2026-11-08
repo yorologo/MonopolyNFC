@@ -19,7 +19,7 @@ const choice = (options, selected) => options.map(([value,label]) =>
   '>' + html(label) + "</option>").join("");
 const server = {
   csrf:null, admin:false, adminConfigured:false, game:null,
-  editions:[], tab:"game", busy:false,
+  editions:[], playerCards:[], tab:"game", busy:false,
 };
 let reserved = null;
 try { reserved=JSON.parse(sessionStorage.getItem("monopolynfc.nfc.pending")||"null"); }
@@ -91,9 +91,11 @@ async function mutate(url, data, callback) {
     clearNotice();
     if (callback) callback(result);
     render();
+    return true;
   } catch(error) {
     tell(error.message,true);
     await refreshGame(false);
+    return false;
   } finally {
     setBusy(false);
     render();
@@ -102,7 +104,7 @@ async function mutate(url, data, callback) {
 async function run(action,data={}) {
   const g=server.game;
   if (!g) return;
-  await mutate("/api/v1/games/"+encodeURIComponent(g.id)+"/actions",
+  return await mutate("/api/v1/games/"+encodeURIComponent(g.id)+"/actions",
     {action,data,expected_version:g.state_version}, result => {
       server.game=result.game;
       if (result.game.status === "ABANDONED" || result.game.status === "FINISHED") {
@@ -143,7 +145,7 @@ function players(g) {
       '<div class="player-info"><div class="player-icon">'+html(p.icon)+'</div>'+
       '<div><div class="player-name">'+html(p.name)+'</div>'+
       '<div class="player-meta">'+(p.status==="BANKRUPT"?"Eliminado":p.in_jail?"En cárcel":
-      "Casilla "+p.position)+'</div></div></div>'+
+      "Casilla "+p.position)+(p.card_id?" · 💳 Tarjeta NFC de esta partida":"")+'</div></div></div>'+
       '<div class="player-money">'+money(p.balance)+'</div></div>'
   ).join("")+'</div>';
 }
@@ -285,7 +287,13 @@ function renderGame() {
       '</section>'+
       '<section class="card"><h2>Comenzar una demostración</h2>'+
       '<p class="muted">La edición tradicional incluida es de referencia. No contiene datos oficiales de tu tablero.</p>'+
-      '<button class="primary full" data-cmd="new-game">Crear partida DEMO</button></section>'+
+      '<button class="primary full" data-cmd="new-game">Crear partida DEMO sin NFC</button>'+
+      '<div class="button-row"><button class="secondary full" data-cmd="new-game-nfc"'+
+      (server.playerCards.filter(c=>c.status==="ACTIVE").length<2?" disabled":"")+
+      '>Crear partida con tarjetas NFC</button></div>'+
+      '<p class="small muted">Las tarjetas son reutilizables entre partidas. '+
+      'Para jugar con NFC prepara y verifica primero al menos dos tarjetas. '+
+      'Cada participante escaneará una tarjeta y elegirá su ficha del tablero.</p></section>'+
       '<section class="card"><h2>¿Quieres usar NFC?</h2>'+
       '<p class="muted">El lector físico sigue sujeto a prueba con una etiqueta NDEF real.</p>'+
       '<button class="secondary full" data-cmd="settings">Preparar etiquetas y diagnosticar</button></section>';
@@ -297,15 +305,22 @@ function renderGame() {
   if(g.status==="REGISTERING") {
     const used=new Set(g.players.map(p=>p.icon));
     return top(g)+'<section class="card">'+tagLine(g)+
-      '<h2>Registrar participantes</h2><p class="small muted">De 2 a 6 jugadores, con fichas distintas. Cada uno recibe $1,500 ficticios una sola vez.</p>'+
+      '<h2>Registrar participantes</h2><p class="small muted">De 2 a 6 participantes nuevos por partida, '+
+      'cada uno con una ficha distinta. Cada participante recibe $1,500 ficticios al registrarse.</p>'+
+      (g.require_player_cards?'<p class="pill">Tarjeta NFC obligatoria para cada participante</p>':
+         '<p class="pill neutral">Demostración sin tarjetas obligatorias</p>')+
       players(g)+
       (g.players.length<6 ? '<form id="join-form"><label for="new-name">Nombre del jugador</label>'+
         '<input id="new-name" name="name" maxlength="40" autocomplete="off" placeholder="Ej. Gato" required>'+
         '<label for="new-icon">Ficha física</label><select id="new-icon" name="icon">'+
         choice(icons.filter(i=>!used.has(i)).map(i=>[i,i]))+
-        '</select><div class="button-row"><button class="secondary" type="button" data-cmd="scan-player">Vincular tarjeta NFC (opcional)</button></div>'+
-        (scannedPlayerToken?'<span class="pill">Tarjeta NFC reconocida</span>':"")+
-        '<button class="primary full" type="submit">Registrar jugador</button></form>':"")+
+        '</select><div class="button-row"><button class="secondary" type="button" data-cmd="scan-player">'+
+        (g.require_player_cards?"Escanear tarjeta NFC para esta partida":"Vincular tarjeta NFC (opcional)")+
+        '</button></div>'+
+        (scannedPlayerToken?'<span class="pill">Tarjeta NFC leída para el participante actual</span>':"")+
+        '<button class="primary full" type="submit"'+
+        (g.require_player_cards&&!scannedPlayerToken?' disabled':'')+
+        '>Registrar participante</button></form>':"")+
       '<div class="button-row"><button class="primary" data-cmd="start-game"'+
       (g.players.length<2?" disabled":"")+'>Comenzar partida</button>'+
       '<button class="danger" data-cmd="abandon">Cancelar preparación</button></div></section>';
@@ -379,7 +394,19 @@ function renderHistory() {
       '<span>'+html(JSON.stringify(e.detail))+'</span></div>').join("")+'</div></div>';
 }
 function renderSettings() {
+  const cards = server.playerCards || [];
   return '<div class="eyebrow">Controles locales</div><h1>Configuración</h1>'+
+    '<section class="card"><h2>Tarjetas NFC reutilizables</h2>'+
+    '<p class="muted small">Las tarjetas forman parte del juego físico. No son cuentas ni perfiles permanentes de personas. Su saldo y sus propiedades cambian en cada partida.</p>'+
+    '<p class="small">'+cards.filter(c=>c.status==="ACTIVE").length+
+    ' tarjeta(s) activadas en el inventario general.</p>'+
+    (cards.length?'<div class="list">'+cards.map((card,i)=>
+      '<div class="player"><strong>💳 Tarjeta '+(i+1)+'</strong><span class="small muted">'+
+      (card.status!=="ACTIVE"?"Sin activar / revocada":
+        card.assigned_player_id?"Asignada en la partida actual":"Disponible para otra partida")+
+      '</span></div>').join("")+'</div>':
+      '<p class="muted small">No hay tarjetas preparadas. Regístralas una sola vez antes de crear una partida con NFC.</p>')+
+    '</section>'+
     '<section class="card"><h2>Apariencia</h2><label for="theme-select">Tema</label>'+
     '<select id="theme-select">'+choice([["system","Automático (sistema)"],
       ["dark","Oscuro"],["light","Claro"]],themePreference)+'</select></section>'+
@@ -498,10 +525,10 @@ document.addEventListener("click",async event=>{
   if(!button||server.busy)return;
   const cmd=button.dataset.cmd;
   try {
-    if(cmd==="new-game") {
+    if(cmd==="new-game"||cmd==="new-game-nfc") {
       const id=server.editions.find(x=>x.mode==="DEMO")?.id;
       if(!id)throw new Error("No hay un perfil de demostración validado");
-      await mutate("/api/v1/games",{profile_id:id},result=>{
+      await mutate("/api/v1/games",{profile_id:id,require_player_cards:cmd==="new-game-nfc"},result=>{
         server.game=result.game;server.tab="game";
       });
     } else if(cmd==="reset-game"){await refreshGame();server.tab="game";render();}
@@ -519,8 +546,11 @@ document.addEventListener("click",async event=>{
         try {
           const result=await api("/api/v1/nfc/resolve",{method:"POST",body:{payload:text}});
           if(result.kind!=="PLAYER")throw new Error("La etiqueta NFC no es de jugador");
+          if(server.game?.players.some(p=>p.card_id===result.tag_id)) {
+            throw new Error("Esta tarjeta ya está asignada a otro participante en la partida.");
+          }
           scannedPlayerToken=text;
-          tell("Tarjeta de jugador lista para vincular. No se mueve dinero solo por leer.");
+          tell("Tarjeta asignable al próximo participante. El saldo y las propiedades pertenecerán a esta partida, no a la tarjeta.");
           render();
         }catch(error){tell(error.message,true);}
       });
@@ -584,6 +614,7 @@ document.addEventListener("click",async event=>{
           tell("Etiqueta verificada: "+result.kind+" · "+result.status);
           reserved=null;
           try{sessionStorage.removeItem("monopolynfc.nfc.pending");}catch{}
+          try{server.playerCards=(await api("/api/v1/nfc/player-cards")).cards;}catch{}
           render();
         }catch(error){tell(error.message,true);}
       });
@@ -616,9 +647,13 @@ document.addEventListener("submit",async event=>{
   if(server.busy)return;
   const data=new FormData(form);
   if(form.id==="join-form") {
-    await run("JOIN",{name:String(data.get("name")),icon:String(data.get("icon")),
+    if(server.game.require_player_cards&&!scannedPlayerToken) {
+      tell("Escanea primero la tarjeta NFC elegida para este participante.",true);
+      return;
+    }
+    const ok=await run("JOIN",{name:String(data.get("name")),icon:String(data.get("icon")),
       ...(scannedPlayerToken?{nfc_token:scannedPlayerToken}:{})});
-    scannedPlayerToken=null;
+    if(ok){scannedPlayerToken=null;render();}
   } else if(form.id==="dice-form") {
     const me=current(server.game);
     const p=server.game.pending;
@@ -657,11 +692,13 @@ async function init() {
     server.csrf=sessionData.csrf_token;
     server.admin=sessionData.admin_authenticated;
     server.adminConfigured=sessionData.admin_configured;
-    const [editions,current] = await Promise.all([
+    const [editions,current,cards] = await Promise.all([
       api("/api/v1/editions"),api("/api/v1/games/current"),
+      api("/api/v1/nfc/player-cards"),
     ]);
     server.editions=editions.editions;
     server.game=current.game;
+    server.playerCards=cards.cards;
     render();
   }catch(error){
     app.innerHTML='<section class="card warn"><h1>Servidor local no disponible</h1>'+

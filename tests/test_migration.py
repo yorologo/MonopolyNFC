@@ -1,4 +1,4 @@
-"""Prueba migración v1→v2 contra copia histórica, sin pérdida ni sobrescritura."""
+"""Pruebas de migración histórica v1/v2→v3 sin pérdida de partidas ni tarjetas."""
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +36,7 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(DatabaseError,"Migraciones pendientes"):
             check_database(self.instance)
         result=upgrade_database(self.instance)
-        self.assertEqual(result["schema_version"],2)
+        self.assertEqual(result["schema_version"],3)
         backup=self.instance/result["backup_created"]
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.stat().st_mode & 0o077,0)
@@ -47,7 +47,7 @@ class MigrationTests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE name='games'").fetchone())
         finally:
             previous.close()
-        self.assertEqual(check_database(self.instance)["schema_version"],2)
+        self.assertEqual(check_database(self.instance)["schema_version"],3)
         self.assertNotIn("backup_created",upgrade_database(self.instance))
         current=sqlite3.connect(self.instance/"monopoly.sqlite3")
         try:
@@ -56,6 +56,53 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(current.execute("SELECT COUNT(*) FROM games").fetchone()[0],0)
         finally:
             current.close()
+
+    def test_v2_game_and_permanent_cards_survive_v3(self):
+        from monopoly_nfc.catalog import load_profile, profile_digest
+        from monopoly_nfc.engine import get_game
+        from monopoly_nfc.nfc import list_player_cards
+        path = self.instance / "monopoly.sqlite3"
+        conn = sqlite3.connect(path)
+        try:
+            version, checksum, script = _migrations()[1]
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n" + script + "\n" +
+                "INSERT INTO schema_migrations(version,checksum,applied_at) " +
+                f"VALUES (2,'{checksum}','2026-11-07T00:00:00+00:00');\n" +
+                "PRAGMA user_version=2;\nCOMMIT;")
+            profile = load_profile("DEMO_US_CLASSIC")
+            raw, digest = profile_digest(profile)
+            conn.execute("""INSERT INTO games
+              (id,status,mode,edition_id,profile_json,profile_sha256,created_at)
+              VALUES (?,'REGISTERING','DEMO',?,?,?,?)""",
+              ("g-legacy", profile["id"], raw, digest,"2026-11-07T00:00:00Z"))
+            conn.execute("""INSERT INTO accounts(id,game_id,kind,balance)
+                VALUES ('bank-legacy','g-legacy','BANK',0)""")
+            for title in profile["properties"]:
+                conn.execute("INSERT INTO game_properties(game_id,position) VALUES (?,?)",
+                             ("g-legacy",title["position"]))
+            conn.execute("""INSERT INTO nfc_tags(id,token,kind,status,created_at)
+                VALUES ('card-legacy',?,'PLAYER','ACTIVE',?)""",
+                ("a"*32,"2026-11-07T00:00:00Z"))
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(DatabaseError,"Migraciones pendientes"):
+            check_database(self.instance)
+        result=upgrade_database(self.instance)
+        self.assertEqual(result["schema_version"],3)
+        backup=sqlite3.connect(self.instance / result["backup_created"])
+        try:
+            self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0],2)
+        finally:
+            backup.close()
+        recovered=get_game("g-legacy",self.instance)
+        self.assertFalse(recovered["require_player_cards"])
+        self.assertEqual(recovered["status"],"REGISTERING")
+        self.assertEqual(len(recovered["properties"]),28)
+        cards=list_player_cards(self.instance)
+        self.assertEqual(cards[0]["card_id"],"card-legacy")
+        self.assertTrue(cards[0]["available"])
 
     def test_tampered_legacy_checksum_never_migrates(self):
         path=self.instance/"monopoly.sqlite3"

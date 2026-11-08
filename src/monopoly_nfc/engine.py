@@ -229,7 +229,8 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
     game = _game(conn, g["id"])
     profile = _profile(game)
     players = [dict(row) for row in conn.execute("""SELECT p.id,p.name,p.icon,p.turn_order,p.position,
-        p.in_jail,p.jail_attempts,p.held_jail_cards,p.status,a.balance
+        p.in_jail,p.jail_attempts,p.held_jail_cards,p.status,a.balance,
+        p.nfc_tag_id AS card_id
         FROM game_players p JOIN accounts a ON a.player_id=p.id AND a.game_id=p.game_id
         WHERE p.game_id=? ORDER BY p.turn_order""", (g["id"],))]
     props = _properties(conn, game)
@@ -257,6 +258,7 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         ORDER BY ordinal DESC LIMIT 40""", (g["id"],))]
     return {
         "id": g["id"], "status": game["status"], "mode": game["mode"],
+        "require_player_cards": bool(game["require_player_cards"]),
         "profile": {"id": profile["id"], "status": profile["status"],
                     "source": profile.get("source")},
         "state_version": game["state_version"], "turn_order": game["turn_order"],
@@ -291,7 +293,10 @@ def current_game(instance=DEFAULT_INSTANCE) -> dict | None:
         conn.close()
 
 
-def create_game(profile_id: str, key: str, instance=DEFAULT_INSTANCE) -> dict:
+def create_game(profile_id: str, key: str, instance=DEFAULT_INSTANCE,
+                *, require_player_cards: bool = False) -> dict:
+    if type(require_player_cards) is not bool:
+        raise GameError("INVALID_INPUT", "require_player_cards debe ser booleano", 422)
     profile = load_profile(profile_id)
     # Un tablero en DRAFT o sin prueba física nunca puede presentarse como oficial.
     if profile["mode"] != "DEMO":
@@ -306,8 +311,9 @@ def create_game(profile_id: str, key: str, instance=DEFAULT_INSTANCE) -> dict:
         existing = conn.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
         if existing:
             g = dict(existing)
-            if g["edition_id"] != profile_id:
-                raise GameError("IDEMPOTENCY_CONFLICT", "Clave reutilizada con otro perfil")
+            if (g["edition_id"] != profile_id
+                    or bool(g["require_player_cards"]) != require_player_cards):
+                raise GameError("IDEMPOTENCY_CONFLICT", "Clave reutilizada con otra configuración")
             result = _state(conn, g)
             conn.commit()
             return result
@@ -315,17 +321,25 @@ def create_game(profile_id: str, key: str, instance=DEFAULT_INSTANCE) -> dict:
           ('REGISTERING','READY','ACTIVE','PAUSED') LIMIT 1""").fetchone()
         if active:
             raise GameError("GAME_ALREADY_OPEN", "Ya existe una partida sin cerrar")
+        if require_player_cards:
+            available = conn.execute("""SELECT COUNT(*) FROM nfc_tags
+                WHERE kind='PLAYER' AND status='ACTIVE'""").fetchone()[0]
+            if available < 2:
+                raise GameError("PLAYER_CARDS_REQUIRED",
+                    "Prepara y verifica al menos dos tarjetas NFC antes de crear una partida con tarjetas", 422)
         conn.execute("""INSERT INTO games
-          (id,status,mode,edition_id,profile_json,profile_sha256,created_at)
-          VALUES (?,'REGISTERING','DEMO',?,?,?,?)""",
-          (game_id, profile_id, raw, digest, _now()))
+          (id,status,mode,edition_id,profile_json,profile_sha256,require_player_cards,created_at)
+          VALUES (?,'REGISTERING','DEMO',?,?,?,?,?)""",
+          (game_id, profile_id, raw, digest, int(require_player_cards), _now()))
         conn.execute("""INSERT INTO accounts(id,game_id,kind,balance)
           VALUES (?,?,'BANK',0)""", (_id("acc-"), game_id))
         for p in profile["properties"]:
             conn.execute("INSERT INTO game_properties(game_id,position) VALUES (?,?)",
                          (game_id, p["position"]))
         g = _game(conn, game_id)
-        _event(conn, g, "GAME_CREATED", detail={"edition": profile_id, "mode": "DEMO"})
+        _event(conn, g, "GAME_CREATED", detail={
+            "edition": profile_id, "mode": "DEMO",
+            "require_player_cards": require_player_cards})
         _check_invariants(conn, g)
         result = _state(conn, g)
         conn.commit()
@@ -487,6 +501,9 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             raise GameError("PLAYER_IN_USE", "Nombre o ficha ya registrados")
         nfc_id = None
         token = data.get("nfc_token")
+        if g["require_player_cards"] and token is None:
+            raise GameError("PLAYER_CARD_REQUIRED",
+                            "Cada jugador debe escanear una tarjeta NFC al registrarse", 422)
         if token is not None:
             import re
             match = re.fullmatch(r"MNP:1:J:([0-9a-f]{32})",token) if isinstance(token,str) else None
@@ -516,6 +533,13 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         count = conn.execute("SELECT COUNT(*) FROM game_players WHERE game_id=?", (g["id"],)).fetchone()[0]
         if not 2 <= count <= profile["max_players"]:
             raise GameError("PLAYERS_REQUIRED", "Se requieren 2 a 6 participantes")
+        if g["require_player_cards"]:
+            linked = conn.execute("""SELECT COUNT(*) FROM game_players p
+                JOIN nfc_tags t ON p.nfc_tag_id=t.id AND t.kind='PLAYER' AND t.status='ACTIVE'
+                WHERE p.game_id=?""", (g["id"],)).fetchone()[0]
+            if linked != count:
+                raise GameError("PLAYER_CARDS_REQUIRED",
+                                "Cada ficha debe tener una tarjeta NFC activa y exclusiva")
         conn.execute("""UPDATE games SET status='ACTIVE',turn_order=0,turn_number=1,
              turn_state='AWAITING_ROLL' WHERE id=?""", (g["id"],))
         _event(conn, g, "GAME_STARTED", detail={"players": count})

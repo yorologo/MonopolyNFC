@@ -57,7 +57,9 @@ Si los checksums o el esquema son inesperados, falla sin sobrescribirlos.
 
 ## Cómo empezar una DEMO
 
-1. Abre `http://localhost:8080` y pulsa **Crear partida DEMO**.
+1. Abre `http://localhost:8080` y elige **Crear partida DEMO sin NFC**
+   o **Crear partida con tarjetas NFC**. Esta última requiere al menos dos
+   tarjetas de jugador preparadas y verificadas previamente en **Más**.
 2. Registra entre **2 y 6 participantes** con fichas diferentes. Los $1,500
    iniciales se acreditan una vez por registro.
 3. Lanza los **dos dados físicos** e introduce sus resultados. Mueve la ficha
@@ -72,9 +74,27 @@ Los cobros se confirman desde acciones contextualizadas, nunca por acercar
 una etiqueta accidentalmente. La aplicación no detecta por sí sola los dados,
 la carta robada ni el movimiento real de las piezas.
 
-Las tarjetas J NDEF pueden vincularse voluntariamente al registrar un jugador,
-pero el modo DEMO también funciona sin NFC. Los pagos DEMO no exigen NFC:
-el uso de etiquetas no es prueba criptográfica de identidad.
+### Tarjetas permanentes, participantes temporales
+
+Una tarjeta **J** es una tarjeta física reutilizable del juego, no una identidad
+personal ni una cuenta bancaria permanente. El usuario elige una **ficha de
+Monopoly** y escanea una **tarjeta J** en el registro de **cada partida**. Al
+terminar la partida, la misma tarjeta queda disponible para otro participante
+en la siguiente, sin arrastrar saldos, títulos o nombres.
+
+- Permanecen entre partidas: tokens J/P, vinculación de etiqueta P a la casilla
+  del catálogo y valores reglamentarios del perfil de edición.
+- Pertenecen a cada partida (`game_id`): nombres de participantes, ficha
+  elegida, tarjeta J asignada, dinero, propietarios, construcciones y eventos.
+- **Con tarjetas NFC**: cada participante debe tener una tarjeta J activa y
+  exclusiva en esa partida; no se puede iniciar sin las vinculaciones.
+- **Sin NFC**: sigue disponible una DEMO para probar la banca aun sin etiquetas.
+- No se guarda ningún registro de personas persistente entre partidas.
+
+Una lectura NFC no transfiere dinero por sí sola. Las operaciones DEMO
+siguen requiriendo acciones explícitas en la pantalla; **todavía no está
+certificado un protocolo NFC obligatorio para cada transacción real**. Una
+etiqueta NDEF genérica puede clonarse y no autentica criptográficamente al portador.
 
 ## Seguridad y recuperación
 
@@ -112,9 +132,11 @@ El ensayo de lectura/escritura/relectura de NDEF está accesible en
 permiso NFC y una etiqueta **vacía y regrabable**. No se utiliza el UID del
 tag como identidad ni se reescribe una propiedad entre partidas.
 
-Para usar etiquetas de jugador/título, abre **Más**. La reserva es persistida,
-la escritura se confirma por relectura y el sistema bloquea la preparación
-normal durante una partida abierta. Ver
+Para preparar una sola vez las tarjetas J y las etiquetas P, abre **Más**
+antes de iniciar una partida. La reserva es persistente, la escritura se
+confirma por relectura y la preparación de nuevas etiquetas se bloquea durante
+una partida abierta. **Seleccionar y escanear una tarjeta existente sí es
+posible al registrar participantes de una partida nueva.** Ver
 [guía de prueba NFC](docs/nfc-smoke-test.md).
 
 ## Verificar cambios

@@ -77,6 +77,51 @@ class ApiTests(unittest.TestCase):
         # Reintento con la misma clave y datos: misma partida.
         self.assertEqual(self.client.get("/api/v1/games/current").json["game"]["id"],first["id"])
 
+    def test_nfc_cards_are_game_equipment_not_persistent_people(self):
+        self.assertEqual(self.client.get("/api/v1/nfc/player-cards").json["cards"],[])
+        impossible=self.post("/api/v1/games",{
+            "profile_id":"DEMO_US_CLASSIC","require_player_cards":True})
+        self.assertEqual(impossible.status_code,422)
+        self.assertEqual(impossible.json["code"],"PLAYER_CARDS_REQUIRED")
+        tags=[]
+        for _ in range(2):
+            prepared=self.post("/api/v1/nfc/prepare",{"kind":"PLAYER"})
+            self.assertEqual(prepared.status_code,200,prepared.json)
+            token=prepared.json["payload"]
+            tag_id=prepared.json["tag_id"]
+            verify=self.post("/api/v1/nfc/verify",{"tag_id":tag_id,"payload":token})
+            self.assertEqual(verify.status_code,200,verify.json)
+            tags.append((tag_id,token))
+        listing=self.client.get("/api/v1/nfc/player-cards")
+        self.assertEqual(listing.status_code,200)
+        self.assertEqual(len(listing.json["cards"]),2)
+        self.assertNotIn(tags[0][1],str(listing.json))
+        game=self.post("/api/v1/games",{
+            "profile_id":"DEMO_US_CLASSIC","require_player_cards":True})
+        self.assertEqual(game.status_code,201,game.json)
+        g=game.json["game"]
+        self.assertTrue(g["require_player_cards"])
+        base="/api/v1/games/"+g["id"]+"/actions"
+        absent=self.post(base,{
+            "action":"JOIN","data":{"name":"Persona A","icon":"🚗"},
+            "expected_version":g["state_version"]})
+        self.assertEqual(absent.status_code,422)
+        self.assertEqual(absent.json["code"],"PLAYER_CARD_REQUIRED")
+        g=self.action(g,"JOIN",{"name":"Persona A","icon":"🚗","nfc_token":tags[0][1]})
+        self.assertEqual(g["players"][0]["card_id"],tags[0][0])
+        self.assertNotIn(tags[0][1],str(g))
+        claimed=self.client.get("/api/v1/nfc/player-cards").json["cards"]
+        self.assertFalse(next(c for c in claimed if c["card_id"]==tags[0][0])["available"])
+        duplicate=self.post(base,{
+            "action":"JOIN","data":{"name":"Persona B","icon":"🎩",
+                                     "nfc_token":tags[0][1]},
+            "expected_version":g["state_version"]})
+        self.assertEqual(duplicate.status_code,409)
+        self.assertEqual(duplicate.json["code"],"PLAYER_CARD_IN_USE")
+        g=self.action(g,"JOIN",{"name":"Persona B","icon":"🎩","nfc_token":tags[1][1]})
+        g=self.action(g,"START")
+        self.assertEqual(g["status"],"ACTIVE")
+
     def test_registration_turn_full_round_trip(self):
         g=self.create()
         self.assertEqual(g["status"],"REGISTERING")
