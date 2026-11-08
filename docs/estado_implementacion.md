@@ -34,6 +34,39 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
 **Importante:** estas pruebas incluyen simulación de acciones y API, pero no
 acreditan una partida completa con piezas ni comprobación de Web NFC físico.
 
+## QA autónoma del 8 de noviembre de 2026
+
+Se comprobó el estado inicial en `termux-main`: `develop` limpio,
+Waitress en `localhost:8080` y SQLite íntegra. La base real contenía una
+partida en registro, por lo que **todas las operaciones mutantes de QA** se
+hicieron con bases SQLite independientes en un directorio temporal; no se
+reinició ni se canceló la partida real.
+
+**Hallazgo corregido:** el indicador global de solicitud ocupada deshabilitaba
+los botones de navegación, pero no los restablecía después de recibir una
+respuesta. La prueba Chromium descubrió que no se podían abrir Títulos,
+Historial ni Más después de una compra. El control ahora recuerda y restablece
+únicamente los botones deshabilitados por la operación, sin habilitar opciones
+ilegales. Está cubierto por el recorrido end-to-end.
+
+**Pruebas de navegador real (Chromium headless de Termux):** arranque JS,
+ancho móvil de 390 px sin desplazamiento horizontal, partida de dos jugadores,
+registro, dados, movimiento, compra y confirmación física simulada, fin del
+turno, navegación, hipoteca/levantamiento, historial, temas claro/oscuro,
+PIN de banquero, respaldo SQLite, rechazo de preparación NFC con una partida
+abierta, recarga del documento y reinicio completo de Waitress. Se contrasta
+el estado persistido y se exige ausencia de excepciones JavaScript.
+
+Comando reproducible: `python tests/browser_e2e.py`. Levanta un servidor
+Waitress y Chromium aislados, y destruye únicamente sus archivos temporales;
+requiere `requests`, `websockets` y `chromium-browser` como utilidades
+**opcionales de QA**, no como dependencias de producción.
+
+Se mantienen además las suites Python y Node de reglas, de seguridad HTTP,
+de backups/restauración, de concurrencia y de simulación con 2, 4 y 6
+jugadores. El ensayo del navegador **no** controla Chrome Android real ni
+contacta un tag NDEF físico: esa evidencia sigue pendiente.
+
 ## Limitaciones y requisitos antes de una versión oficial
 
 1. Obtener la caja exacta, SKU/revisión del manual, 28 tarjetas de título,

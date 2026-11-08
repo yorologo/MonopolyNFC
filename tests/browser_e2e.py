@@ -1,0 +1,296 @@
+"""Prueba end-to-end con Chromium headless + Waitress sobre SQLite TEMPORAL.
+
+Ejecutar explícitamente: python tests/browser_e2e.py
+No afecta instance/monopoly.sqlite3 ni usa tarjetas NFC físicas.
+Dependencias de diagnóstico: chromium-browser, requests, websockets.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import requests
+from websockets.sync.client import connect
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"src"))
+from monopoly_nfc.db import init_database, check_database  # noqa: E402
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1",0))
+        return s.getsockname()[1]
+
+
+def eventually(fn, label, timeout=12):
+    limit=time.monotonic()+timeout
+    last=None
+    while time.monotonic()<limit:
+        try:
+            value=fn()
+            if value:return value
+        except (OSError, KeyError, IndexError, requests.RequestException) as exc:
+            last=exc
+        time.sleep(.12)
+    raise AssertionError(f"Esperando {label}. Último error: {last}")
+
+
+class CDP:
+    def __init__(self, ws_url):
+        self.ws=connect(ws_url,origin="http://localhost",open_timeout=5)
+        self.count=0
+        self.exceptions=[]
+
+    def send(self,method,params=None):
+        self.count+=1
+        request_id=self.count
+        self.ws.send(json.dumps({"id":request_id,"method":method,"params":params or {}}))
+        deadline=time.monotonic()+9
+        while time.monotonic()<deadline:
+            msg=json.loads(self.ws.recv(timeout=max(.1,deadline-time.monotonic())))
+            if msg.get("method")=="Runtime.exceptionThrown":
+                self.exceptions.append(msg.get("params",{}))
+            if msg.get("id")==request_id:
+                if "error" in msg:raise AssertionError(f"CDP {method}: {msg['error']}")
+                return msg.get("result",{})
+        raise AssertionError(f"Timeout CDP {method}")
+
+    def eval(self,code):
+        result=self.send("Runtime.evaluate",{
+            "expression":code,"returnByValue":True,"awaitPromise":True,
+            "userGesture":True})
+        if "exceptionDetails" in result:
+            raise AssertionError("JS: "+str(result["exceptionDetails"]))
+        if result["result"].get("type")=="undefined":return None
+        return result["result"].get("value")
+
+    def click(self,selector):
+        eventually(lambda:self.eval(f"""(()=>{{const b=document.querySelector({json.dumps(selector)});
+            return Boolean(b && !b.disabled);}})()"""),"botón listo "+selector)
+        result=self.eval(f"""(()=>{{const b=document.querySelector({json.dumps(selector)});
+            if(!b) return "not_found";
+            if(b.disabled)return "disabled";b.click();return "clicked";}})()""")
+        assert result=="clicked",(selector,result)
+
+    def fill(self,selector,value):
+        result=self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(selector)});
+            if(!e)return false;e.value={json.dumps(value)};e.dispatchEvent(
+            new Event("input",{{bubbles:true}}));e.dispatchEvent(
+            new Event("change",{{bubbles:true}}));return true;}})()""")
+        assert result,(selector,value)
+
+    def submit(self,selector):
+        result=self.eval(f"""(()=>{{const form=document.querySelector({json.dumps(selector)});
+            if(!form)return false;form.requestSubmit();return true;}})()""")
+        assert result,selector
+
+    def close(self):
+        self.ws.close()
+
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="monopolynfc-e2e-") as temp:
+        base=Path(temp)
+        instance=base/"instance"
+        init_database(instance)
+        port=free_port()
+        url=f"http://localhost:{port}"
+        env=os.environ.copy()
+        env["PYTHONPATH"]=str(ROOT/"src")
+        server_code=(
+            "from pathlib import Path;from waitress import serve;"
+            "from monopoly_nfc import create_app;"
+            f"serve(create_app({{'INSTANCE_PATH':Path({str(instance)!r})}}),"
+            f"host='127.0.0.1',port={port},threads=4)"
+        )
+        server_python=ROOT/".venv"/"bin"/"python"
+        server=subprocess.Popen(
+            [str(server_python) if server_python.exists() else sys.executable,"-c",server_code],cwd=ROOT,env=env,
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        browser=None
+        cdp=None
+        try:
+            eventually(lambda:requests.get(url+"/api/v1/health",timeout=1).ok,
+                       "servidor aislado")
+            chrome_data=base/"chromium"
+            chrome_data.mkdir()
+            browser=subprocess.Popen(
+                ["chromium-browser","--headless","--no-sandbox",
+                 "--disable-gpu","--disable-dev-shm-usage",
+                 "--disable-background-networking","--disable-extensions",
+                 "--no-first-run","--no-default-browser-check",
+                 "--remote-debugging-address=127.0.0.1",
+                 "--remote-debugging-port=0",
+                 "--remote-allow-origins=http://localhost",
+                 "--window-size=390,844",
+                 f"--user-data-dir={chrome_data}",url],
+                cwd=ROOT,stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL)
+            portfile=chrome_data/"DevToolsActivePort"
+            debug_port=int(eventually(lambda:
+                 portfile.read_text().splitlines()[0] if portfile.exists() else None,
+                 "depuración Chromium",timeout=15))
+            pages=eventually(lambda:requests.get(
+                f"http://127.0.0.1:{debug_port}/json/list",
+                timeout=2).json(),"página de Chromium")
+            page=next((p for p in pages if p.get("type")=="page" and
+                      p.get("url","").startswith(url)),None)
+            if page is None:raise AssertionError("No se encontró página Chromium")
+            cdp=CDP(page["webSocketDebuggerUrl"])
+            cdp.send("Runtime.enable")
+            cdp.send("Page.enable")
+            cdp.send("Emulation.setDeviceMetricsOverride",{
+                "width":390,"height":844,"deviceScaleFactor":2,"mobile":True})
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=new-game]"))'),
+                       "portada y botón crear partida")
+            assert cdp.eval('document.title')=="Monopoly NFC · Banca virtual"
+            print("BROWSER_BOOT=PASS title="+cdp.eval("document.title"))
+            width=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
+            assert width["scroll"]<=width["inner"]+3,width
+            print("MOBILE_WIDTH=PASS",width)
+
+            cdp.click('[data-cmd=new-game]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#join-form"))'),
+                       "registro de jugadores")
+            print("CREATE_GAME=PASS")
+            cdp.fill("#new-name","Jugador Alfa")
+            cdp.fill("#new-icon","🚗")
+            cdp.submit("#join-form")
+            eventually(lambda:cdp.eval('document.querySelectorAll(".player").length===1'),
+                       "primer jugador")
+            cdp.fill("#new-name","Jugador Beta")
+            cdp.fill("#new-icon","🐈")
+            cdp.submit("#join-form")
+            eventually(lambda:cdp.eval('document.querySelectorAll(".player").length===2'),
+                       "segundo jugador")
+            assert cdp.eval('document.body.innerText.includes("$1,500")')
+            print("REGISTER_TWO_PLAYERS=PASS")
+
+            cdp.click('[data-cmd=start-game]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
+                       "partida iniciada")
+            print("START_GAME=PASS")
+            cdp.fill("#die-a","1")
+            cdp.fill("#die-b","2")
+            cdp.submit("#dice-form")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=confirm-move]"))'),
+                       "confirmación movimiento")
+            cdp.click("[data-cmd=confirm-move]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=buy]"))'),
+                       "decisión compra")
+            cdp.click("[data-cmd=buy]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=physical]"))'),
+                       "confirmación física")
+            cdp.click("[data-cmd=physical]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=end-turn]") && '
+                                      '!document.querySelector("[data-cmd=end-turn]").disabled)'),
+                       "fin del turno habilitado")
+            cdp.click("[data-cmd=end-turn]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
+                       "turno siguiente")
+            print("DICE_MOVE_BUY_PHYSICAL_ENDTURN=PASS")
+
+            cdp.click('[data-tab=properties]')
+            eventually(lambda:cdp.eval('document.querySelectorAll(".property").length===28'),
+                       "28 títulos")
+            width=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
+            assert width["scroll"]<=width["inner"]+3,("properties overflow",width)
+            # Hipotecar y levantar en la interfaz; ninguna operación debe
+            # dejar los botones de navegación permanentemente bloqueados.
+            cdp.click('[data-cmd=mortgage][data-pos="3"]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector(\'[data-cmd=unmortgage][data-pos="3"]\'))'),
+                       "hipoteca de propiedad")
+            cdp.click('[data-cmd=unmortgage][data-pos="3"]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector(\'[data-cmd=mortgage][data-pos="3"]\'))'),
+                       "levantamiento hipoteca")
+            print("MORTGAGE_UNMORTGAGE_UI=PASS")
+            cdp.click('[data-tab=history]')
+            eventually(lambda:cdp.eval('document.querySelectorAll(".history-item").length>=7'),
+                       "auditoría visible")
+            cdp.click('[data-tab=settings]')
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#theme-select"))'),
+                       "panel configuración")
+            cdp.fill("#theme-select","light")
+            assert cdp.eval('document.documentElement.dataset.theme')=="light"
+            print("PROPERTIES_HISTORY_THEME=PASS")
+
+            # El PIN se configura desde la interfaz, y el respaldo usa
+            # sesión con CSRF; no contiene información en la ruta pública.
+            cdp.fill("#setup-pin","345678")
+            cdp.submit("#admin-setup")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=backup]"))'),
+                       "PIN configurado y acceso a respaldo")
+            cdp.click("[data-cmd=backup]")
+            eventually(lambda:cdp.eval('document.querySelector("#notice").innerText.includes("Copia local guardada")'),
+                       "respaldo solicitado desde Chrome")
+            assert list(instance.glob("backup-*.sqlite3")),"No se creó respaldo WSGI"
+            print("BANKER_PIN_AND_BACKUP_UI=PASS")
+
+            # El alta NFC se debe rechazar mientras hay una partida activa.
+            cdp.submit("#prepare-form")
+            eventually(lambda:cdp.eval('document.querySelector("#notice").innerText.includes("bloqueada durante una partida")'),
+                       "bloqueo de alta NFC durante partida")
+            print("NFC_SETUP_FAIL_CLOSED=PASS")
+
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#theme-select"))'
+                                      ' || Boolean(document.querySelector("#dice-form"))'),
+                       "recarga del DOM")
+            # La pestaña reinicia en Partida y recupera el juego desde SQLite.
+            eventually(lambda:cdp.eval('document.body.innerText.includes("Jugador Beta")'),
+                       "partida tras recarga")
+            # La preferencia claro persiste localmente.
+            assert cdp.eval('document.documentElement.dataset.theme')=="light"
+            print("RELOAD_RECOVERY=PASS")
+
+            check_database(instance)
+            test_game=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert test_game["players"][0]["balance"]==1437,test_game["players"]
+            assert test_game["players"][1]["balance"]==1500,test_game["players"]
+            assert test_game["players"][0]["position"]==3,test_game["players"]
+            assert test_game["turn_order"]==1
+            assert not test_game["physical_actions"]
+            print("SQLITE_STATE=PASS turn="+str(test_game["turn_number"]))
+
+            # Reiniciar el servidor WSGI sobre la misma BD temporal y
+            # recuperar la misma partida desde el navegador persistente.
+            server.terminate()
+            server.wait(timeout=5)
+            server=subprocess.Popen(
+                [str(server_python) if server_python.exists() else sys.executable,"-c",server_code],
+                cwd=ROOT,env=env,stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            eventually(lambda:requests.get(url+"/api/v1/health",timeout=1).ok,
+                       "reinicio del servicio aislado")
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval('document.body.innerText.includes("Jugador Beta")'),
+                       "recuperación tras reiniciar Waitress")
+            assert requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]["id"]==test_game["id"]
+            print("SERVER_RESTART_RECOVERY=PASS")
+            if cdp.exceptions:
+                raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
+            print("CHROME_JAVASCRIPT_EXCEPTIONS=0")
+        finally:
+            if cdp is not None:
+                try:cdp.close()
+                except Exception:pass
+            for child in (browser,server):
+                if child is not None and child.poll() is None:
+                    child.terminate()
+                    try:child.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=4)
+
+
+if __name__=="__main__":
+    run()

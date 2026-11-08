@@ -125,6 +125,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 node --test tests/*.test.mjs
 python -m compileall -q src scripts tests
 node --check src/monopoly_nfc/static/app.mjs
+# Prueba opcional con Chromium REAL, contra una SQLite temporal:
+# Requiere chromium-browser, requests y websockets en Termux.
+python tests/browser_e2e.py
 python scripts/manage.py check
 git status --short
 ~~~

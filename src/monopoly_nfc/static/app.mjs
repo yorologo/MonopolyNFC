@@ -70,7 +70,15 @@ async function api(url, { method="GET", body=null, key=null }={}) {
 function setBusy(value) {
   server.busy = value;
   document.querySelectorAll("button").forEach(button => {
-    if (value) button.disabled = true;
+    if (value) {
+      // Recordar solo controles habilitados antes de la solicitud.
+      // No desbloquear los que siguen deshabilitados por reglas del juego.
+      if (!button.disabled) button.dataset.pendingDisabled = "true";
+      button.disabled = true;
+    } else if (button.dataset.pendingDisabled === "true") {
+      button.disabled = false;
+      delete button.dataset.pendingDisabled;
+    }
   });
 }
 async function mutate(url, data, callback) {
