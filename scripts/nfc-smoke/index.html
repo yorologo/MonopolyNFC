@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MonopolyNFC · Prueba de lector NFC</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">MonopolyNFC / Fase 0</p>
+      <h1>Diagnóstico de Web NFC</h1>
+      <p>Prueba local de lectura, escritura y verificación de etiquetas NDEF. <strong>No hay banca, dinero ni partidas activas.</strong></p>
+    </header>
+
+    <section aria-labelledby="compat-heading">
+      <h2 id="compat-heading">1. Compatibilidad</h2>
+      <dl class="facts">
+        <div><dt>Origen seguro</dt><dd id="secure-status">Comprobando…</dd></div>
+        <div><dt>API Web NFC</dt><dd id="api-status">Comprobando…</dd></div>
+        <div><dt>Documento visible</dt><dd id="visibility-status">Comprobando…</dd></div>
+        <div><dt>Estado físico del lector</dt><dd>Se comprueba al leer/escribir</dd></div>
+      </dl>
+      <p class="hint">Abre <code>http://localhost:8080</code> en Chrome del mismo teléfono Android. La presencia de la API no certifica el hardware ni los permisos.</p>
+    </section>
+
+    <section aria-labelledby="write-heading">
+      <h2 id="write-heading">2. Escribir una etiqueta de prueba</h2>
+      <p>Usa una <strong>etiqueta NFC vacía, regrabable y dedicada a pruebas</strong>. No acerques tarjetas bancarias ni etiquetas de propiedades con información previa. Nunca sobreescribimos datos existentes.</p>
+      <label class="check"><input id="consent" type="checkbox"> Autorizo grabar una etiqueta vacía de prueba</label>
+      <button id="write" type="button" disabled>Escribir token de prueba</button>
+      <p class="hint">El contenido será <code>MNPTEST:1:…</code>, no un token de jugador ni propiedad. Se conserva solo en este navegador para comparar las lecturas.</p>
+    </section>
+
+    <section aria-labelledby="read-heading">
+      <h2 id="read-heading">3. Leer y verificar</h2>
+      <p>Retira la etiqueta del teléfono después de escribir. Pulsa «Leer» y vuelve a acercarla para comprobar una lectura física independiente.</p>
+      <div class="actions">
+        <button id="read" type="button" disabled>Leer y comparar</button>
+        <button id="stop" type="button" class="secondary" disabled>Detener NFC</button>
+      </div>
+      <p id="read-evidence" class="hint">Primera lectura física: pendiente.</p>
+    </section>
+
+    <section aria-labelledby="restart-heading">
+      <h2 id="restart-heading">4. Verificar después de reiniciar Chrome</h2>
+      <p>Tras la primera lectura correcta, cierra completamente Chrome y vuelve a abrir esta misma dirección. Marca la confirmación manual y vuelve a pulsar «Leer y comparar».</p>
+      <label class="check"><input id="reopened" type="checkbox" disabled> Confirmo que cerré y reabrí Chrome</label>
+      <p id="restart-evidence" class="hint">Relectura después de reiniciar: pendiente.</p>
+    </section>
+
+    <section aria-labelledby="result-heading">
+      <h2 id="result-heading">Resultado y evidencias</h2>
+      <p id="status" role="status" aria-live="polite">Preparando diagnóstico…</p>
+      <p id="result" class="result">PRUEBA PENDIENTE</p>
+      <div class="actions">
+        <button id="export" type="button" class="secondary">Exportar diagnóstico JSON</button>
+        <button id="reset" type="button" class="danger">Nueva prueba</button>
+      </div>
+      <p class="hint">El JSON no incluye el token NFC. Una comprobación en software no sustituye la prueba física; la confirmación de reinicio es declarada por quien hace la prueba.</p>
+      <h3>Bitácora local</h3>
+      <ol id="log" aria-live="polite" class="log"></ol>
+    </section>
+    <footer>Sin dependencias de red externas. Prueba experimental; no usar como autorización de pagos.</footer>
+  </main>
+</body>
+</html>

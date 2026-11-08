@@ -1,0 +1,2 @@
+# La especificación original usa dos espacios finales como saltos Markdown.
+docs/especificacion_v2.md whitespace=-blank-at-eol

@@ -1,0 +1,43 @@
+:root {
+  font-family: system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+  color-scheme: light dark;
+  --paper: #f5f7fb;
+  --ink: #19263c;
+  --panel: #fff;
+  --muted: #53627a;
+  --line: #dce2eb;
+  --primary: #1b4aa0;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #101825; --ink: #eef2ff; --panel: #1b2636; --muted: #b0bfd4; --line: #344157; --primary: #a8c5ff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); }
+main { max-width: 700px; margin: auto; padding: 24px 16px 60px; }
+h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); line-height: 1.2; margin: 4px 0 12px; }
+h2 { font-size: 1.2rem; margin: 0 0 12px; }
+h3 { font-size: 1rem; }
+p { margin: 0 0 14px; }
+header { padding: 10px 0 8px; }
+.eyebrow { font-weight: 800; color: var(--primary); letter-spacing: .05em; text-transform: uppercase; font-size: .8rem; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-top: 16px; }
+.facts { margin: 0 0 12px; }
+.facts div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+dt { font-weight: 600; }
+dd { margin: 0; text-align: right; }
+.hint, footer { color: var(--muted); font-size: .9rem; }
+.check { display: flex; align-items: center; gap: 10px; margin: 16px 0; min-height: 44px; cursor: pointer; }
+input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--primary); }
+button { min-height: 46px; border: 0; border-radius: 9px; background: var(--primary); color: var(--paper); padding: 10px 15px; font: inherit; font-weight: 650; cursor: pointer; }
+@media (prefers-color-scheme: light) { button { color: white; } }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button:focus-visible, input:focus-visible { outline: 3px solid #ef9c29; outline-offset: 3px; }
+.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.danger { background: transparent; color: #b22a31; border: 1px solid var(--line); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+.result { font-weight: 800; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.log { padding-left: 1.5rem; max-height: 240px; overflow-y: auto; font-size: .9rem; }
+.log li { margin-bottom: 6px; }
+code { overflow-wrap: anywhere; }
+footer { padding: 22px 2px; }

@@ -1,4 +1,4 @@
-# Credenciales y configuracion privada local
+# Credenciales y configuración privada local
 .env
 .env.*
 !.env.example
@@ -9,9 +9,26 @@
 *.jks
 *.keystore
 
-# Datos privados y archivos temporales locales
+# Bases y datos de partida
+instance/
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Entornos, cachés y dependencias generadas
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+
+# Archivos temporales locales
 *.log
 *.tmp
+.DS_Store
