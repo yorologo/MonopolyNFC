@@ -22,7 +22,7 @@ sys.path.insert(0,str(ROOT/"src"))
 from monopoly_nfc.db import init_database, connect, check_database, backup_database
 from monopoly_nfc.engine import create_game, execute, get_game, GameError
 from monopoly_nfc.catalog import load_profile
-from monopoly_nfc.rules import color_positions
+from monopoly_nfc.rules import color_positions, plan_build, RuleError
 
 PROFILE=load_profile("DEMO_US_CLASSIC")
 ICONS=["🚗","🎩","🐈","🚢","🐕","🧵"]
@@ -198,9 +198,11 @@ class ThreeGameRunner:
             else:
                 self.act("OPEN_AUCTION")
         elif kind=="AUCTION":
-            # Nunca ofertar más dinero del que realmente se posee.
-            # Promover compras competitivas aun cuando cae otro jugador.
-            candidates=[p for p in self.active() if p["balance"]>250]
+            # Pujas solo de quienes solicitaron una casa/hotel, o de
+            # cualquier participante cuando se subasta un título.
+            requests=pending.get("building_requests")
+            candidates=[p for p in self.active() if p["balance"]>250 and
+                        (requests is None or p["id"] in requests)]
             if candidates and self.rng.random()<.92:
                 bidder=max(candidates,key=lambda p:p["balance"])
                 pos=pending["position"]
@@ -224,6 +226,29 @@ class ThreeGameRunner:
             self.act("CHOOSE_CARD",card_id=cid)
         elif kind=="RENT_DICE":
             self.act("RENT_DICE",die_a=self.rng.randint(1,6),die_b=self.rng.randint(1,6))
+        elif kind=="BUILDING_SHORTAGE":
+            requests=pending["requests"]
+            if len(requests)>1:
+                self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+            else:
+                candidates=[]
+                for other in self.active():
+                    if other["id"] in requests:continue
+                    for prop in self.properties(other["id"]):
+                        try:
+                            new_level,_,_,money=plan_build(
+                                PROFILE,self.g["properties"],prop["position"],
+                                other["id"],"BUY_BUILDING")
+                        except RuleError:
+                            continue
+                        if (("HOTEL" if new_level==5 else "HOUSE")==
+                            pending["building_kind"] and other["balance"]>=-money):
+                            candidates.append((other["id"],prop["position"]))
+                if candidates and self.rng.random()<.55:
+                    player_id,pos=self.rng.choice(candidates)
+                    self.act("BUILDING_REQUEST",player_id=player_id,position=pos)
+                else:
+                    self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
         elif kind=="BANK_AUCTION_QUEUE":
             self.act("NEXT_BANK_AUCTION")
         elif kind=="DEBT":

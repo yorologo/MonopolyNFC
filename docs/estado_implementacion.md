@@ -18,9 +18,10 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
 - Registro de 2 a 6 jugadores, saldo inicial y estados de partida.
 - Tiradas físicas introducidas por usuarios, dobles, SALIDA, casillas,
   movimientos guiados, cárcel y selección de efectos de cartas DEMO.
-- Compras, subastas, rentas optativas y su caducidad, construcción/venta
-  uniforme, hoteles, inventario, hipotecas, levantamiento, negociación
-  simple y obligaciones por deudas.
+- Compras, subastas de propiedades y escasez de edificios con solicitantes
+  explícitos, rentas optativas y su caducidad, construcción/venta uniforme,
+  hoteles, inventario, hipotecas, levantamiento, traspaso de títulos
+  hipotecados y obligaciones por deudas.
 - Bancarrota DEMO ante banco u otro jugador, incluidas transferencias de
   hipotecas, intereses de títulos heredados, cartas de cárcel y subastas
   obligatorias si quedan dos o más participantes; turno del eliminado omitido.
@@ -108,10 +109,11 @@ contacta un tag NDEF físico: esa evidencia sigue pendiente.
 2. Validar y revisar la totalidad de la matriz T-001..T-110 de
    [especificación v2.0](especificacion_v2.md). Las pruebas automatizadas
    existentes no equivalen a aprobar esa matriz completa.
-3. Verificar o implementar únicamente las reglas fuera del alcance corregido:
-   subastas de edificios escasos, acuerdos de varios títulos/cartas,
-   intercambios voluntarios de títulos hipotecados y variantes específicas del
-   manual de la edición física. La DEMO no implementa universalmente todas ellas.
+3. Resolver contra la edición física las reglas que continúan no verificadas:
+   insolvencia simultánea frente a acreedores distintos (fail-closed sin
+   reparto automático), acuerdos de varios títulos o cartas y variantes
+   específicas de subastas, rentas e impuestos. La DEMO no implementa
+   universalmente todas ellas.
 4. Completar pruebas de hardware y definir el nivel de confianza NFC
    requerido: la presencia de un token NDEF clonable no constituye
    autenticación criptográfica de la persona ni prueba infalsificable de lectura.
@@ -121,6 +123,18 @@ contacta un tag NDEF físico: esa evidencia sigue pendiente.
    cuando el tablero lo permita.
 7. Revisar accesibilidad con lector de pantalla y contraste real,
    tolerancia a recuperación física y pruebas de seguridad de navegador.
+
+## Cambios posteriores a la segunda auditoría
+
+La escasez real de casas y hoteles se resuelve mediante solicitudes
+explícitas y la infraestructura existente de subastas; la compra no resta
+piezas hasta ser pagada. Los títulos hipotecados pueden transferirse entre
+jugadores con el interés obligatorio y levantamiento opcional. Frente a
+acreedores distintos, la bancarrota rechaza resoluciones sin soporte
+reglamentario y conserva todas las deudas y propiedades. La UI y la API
+aplican las verificaciones contextuales de tarjetas J y etiquetas P.
+La referencia detallada está en
+[correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
 
 ## Garantías y límites
 

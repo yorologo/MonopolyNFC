@@ -431,5 +431,161 @@ class ClassicRegressionTests(unittest.TestCase):
 
 
 
+    def test_bankruptcy_two_creditors_fails_closed_with_no_state_changes(self):
+        g=self.start(players=3)
+        debtor=g["players"][0]["id"]
+        self.fixture_owner(3,debtor)
+        self.fixture_spend(debtor,0)
+        self.act("ROLL",die_a=3,die_b=4)
+        self.act("CONFIRM_MOVE")
+        self.act("CHOOSE_CARD",card_id="CH-11")
+        self.assertEqual(len(self.game["debts"]),2)
+        self.assertEqual(len({d["creditor_id"] for d in self.game["debts"]}),2)
+        previous_owner=next(p["owner_id"] for p in self.game["properties"] if p["position"]==3)
+        self.reject("MULTIPLE_CREDITORS_UNRESOLVED","BANKRUPTCY",
+                    player_id=debtor,confirmation="QUIEBRA")
+        self.assertEqual(next(p["owner_id"] for p in self.game["properties"]
+                              if p["position"]==3),previous_owner)
+        self.assertEqual(len(self.game["debts"]),2)
+        self.assertTrue(all(d["status"]=="OPEN" for d in self.game["debts"]))
+
+    def test_mortgaged_trade_charges_immediate_interest_to_bank(self):
+        g=self.start()
+        seller=g["players"][0]["id"];buyer=g["players"][1]["id"]
+        self.fixture_owner(3,seller)
+        self.act("MORTGAGE",position=3)
+        initial=[p["balance"] for p in self.game["players"]]
+        self.act("TRADE",position=3,buyer_id=buyer,amount=100,
+                 seller_accepted=True,buyer_accepted=True)
+        prop=next(p for p in self.game["properties"] if p["position"]==3)
+        self.assertEqual(prop["owner_id"],buyer)
+        self.assertTrue(prop["mortgaged"])
+        # Baltic: $30 mortgage, $3 interest; $100 paid to seller.
+        self.assertEqual([p["balance"] for p in self.game["players"]],
+                         [initial[0]+100,initial[1]-103])
+        self.assertEqual(self.game["debts"],[])
+
+    def test_mortgaged_trade_optional_lift_and_cash_free_transfer(self):
+        g=self.start()
+        seller=g["players"][0]["id"];buyer=g["players"][1]["id"]
+        self.fixture_owner(3,seller)
+        self.act("MORTGAGE",position=3)
+        initial=[p["balance"] for p in self.game["players"]]
+        self.act("TRADE",position=3,buyer_id=buyer,amount=0,
+                 unmortgage_on_transfer=True,
+                 seller_accepted=True,buyer_accepted=True)
+        prop=next(p for p in self.game["properties"] if p["position"]==3)
+        self.assertEqual(prop["owner_id"],buyer)
+        self.assertFalse(prop["mortgaged"])
+        self.assertEqual([p["balance"] for p in self.game["players"]],
+                         [initial[0],initial[1]-33])
+
+    def test_mortgaged_trade_insufficient_fee_rolls_back(self):
+        g=self.start()
+        seller=g["players"][0]["id"];buyer=g["players"][1]["id"]
+        self.fixture_owner(3,seller)
+        self.act("MORTGAGE",position=3)
+        self.fixture_spend(buyer,100)
+        self.reject("INSUFFICIENT_FUNDS","TRADE",position=3,buyer_id=buyer,
+                    amount=98,seller_accepted=True,buyer_accepted=True)
+        self.assertEqual(next(p["owner_id"] for p in self.game["properties"]
+                              if p["position"]==3),seller)
+
+
+
+    def shortage_fixture(self):
+        # 31 casas: marrón 2+2, rosa/naranja/rojo 3 en cada una
+        # de sus nueve propiedades. Azul claro libre y completo de P2.
+        g=self.game
+        first=g["players"][0]["id"]; second=g["players"][1]["id"]
+        db=connect(self.instance)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for pos in (1,3):
+                db.execute("""UPDATE game_properties SET owner_id=?,level=2
+                    WHERE game_id=? AND position=?""",(first,g["id"],pos))
+            for pos in (11,13,14,16,18,19,21,23,24):
+                db.execute("""UPDATE game_properties SET owner_id=?,level=3
+                    WHERE game_id=? AND position=?""",(first,g["id"],pos))
+            for pos in (6,8,9):
+                db.execute("""UPDATE game_properties SET owner_id=?
+                    WHERE game_id=? AND position=?""",(second,g["id"],pos))
+            db.execute("UPDATE games SET houses_bank=1 WHERE id=?",(g["id"],))
+            db.commit()
+        finally:db.close()
+        self.game=get_game(g["id"],self.instance)
+        self.assertEqual(self.game["bank"]["houses"],1)
+        return first,second
+
+    def test_last_house_competition_auction_uses_winners_street(self):
+        self.start(players=3)
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1)
+        self.assertEqual(self.game["pending"]["kind"],"BUILDING_SHORTAGE")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.reject("CONFIRMATION_REQUIRED","RESOLVE_BUILDING_SHORTAGE",
+                    confirmation="ABRIR SUBASTA")
+        self.act("BUILDING_REQUEST",player_id=second,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.assertEqual(self.game["pending"]["auction_mode"],"BUILDING")
+        self.assertEqual(self.game["pending"]["building_requests"][second],6)
+        self.reject("BUILDING_REQUEST_REQUIRED","BID",
+                    player_id=self.game["players"][2]["id"],amount=10)
+        self.act("BID",player_id=first,amount=60)
+        self.act("BID",player_id=second,amount=80)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p["level"] for p in self.game["properties"] if p["position"]==1),2)
+        self.assertEqual(next(p["level"] for p in self.game["properties"] if p["position"]==6),1)
+        self.assertEqual(self.game["players"][1]["balance"],1420)
+        self.assertIsNone(self.game["pending"])
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_last_house_without_rival_needs_banker_confirmation(self):
+        self.start()
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1)
+        self.reject("CONFIRMATION_REQUIRED","RESOLVE_BUILDING_SHORTAGE")
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p["level"] for p in self.game["properties"] if p["position"]==1),3)
+        self.assertEqual(self.game["players"][0]["balance"],1450)
+
+    def test_last_house_no_bid_keeps_piece_available(self):
+        self.start()
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1)
+        self.act("BUILDING_REQUEST",player_id=second,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertTrue(all(p["level"]==0 for p in self.game["properties"]
+                            if p["position"]==6))
+        self.assertIsNone(self.game["pending"])
+
+    def test_last_house_nfc_authorization_and_title_per_winner(self):
+        title1=self.register_card("PROPERTY",position=1)
+        title6=self.register_card("PROPERTY",position=6)
+        self.start(cards=True)
+        first,second=self.shortage_fixture()
+        self.reject("NFC_CARD_REQUIRED","BUY_BUILDING",position=1)
+        self.act("BUY_BUILDING",position=1,
+                 nfc_token=self.tokens[0]["payload"],nfc_property_token=title1["payload"])
+        self.reject("NFC_CARD_REQUIRED","BUILDING_REQUEST",player_id=second,position=6)
+        self.act("BUILDING_REQUEST",player_id=second,position=6,
+                 nfc_token=self.tokens[1]["payload"],nfc_property_token=title6["payload"])
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.act("BID",player_id=second,amount=70,nfc_token=self.tokens[1]["payload"])
+        self.reject("NFC_CARD_REQUIRED","CLOSE_AUCTION")
+        self.reject("NFC_PROPERTY_REQUIRED","CLOSE_AUCTION",
+                    nfc_token=self.tokens[1]["payload"])
+        self.act("CLOSE_AUCTION",nfc_token=self.tokens[1]["payload"],
+                 nfc_property_token=title6["payload"])
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p["level"] for p in self.game["properties"]
+                              if p["position"]==6),1)
+
+
+
 if __name__=="__main__":
     unittest.main()

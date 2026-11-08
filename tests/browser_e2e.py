@@ -22,7 +22,7 @@ from websockets.sync.client import connect
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
-from monopoly_nfc.db import init_database, check_database  # noqa: E402
+from monopoly_nfc.db import init_database, check_database, connect as db_connect  # noqa: E402
 from monopoly_nfc.nfc import prepare, verify  # noqa: E402
 
 
@@ -218,6 +218,7 @@ def run():
             eventually(lambda:cdp.eval('Boolean(document.querySelector("#nfc-result-modal[open]"))'),
                        "modal tras relectura verificada")
             assert 'Mediterranean Avenue' in cdp.eval('document.querySelector("#nfc-result-description").innerText')
+            title_one_payload=cdp.eval('window.__testNfcWritten')
             assert cdp.eval('window.__testNfcOverwrite') is False
             catalog=requests.get(url+'/api/v1/nfc/properties/DEMO_US_CLASSIC',timeout=3).json()['properties']
             assert len(catalog)==28 and next(p for p in catalog if p['position']==1)['status']=='ACTIVE'
@@ -466,6 +467,90 @@ def run():
             assert [p["balance"] for p in transfer["players"]]==[1540,1400],transfer["players"]
             assert next(p for p in transfer["properties"] if p["position"]==3)["owner_id"]==new_game["players"][1]["id"]
             print("NFC_TWO_PLAYERS_PLUS_PROPERTY_TRADE=PASS")
+
+            # Escasez física de casas: fixture legal de 31 piezas en tablero;
+            # toda la interacción posterior es DOM + API reales y NFC simulado.
+            cdp.click("[data-cmd=physical]")
+            fixture=db_connect(instance)
+            try:
+                fixture.execute("BEGIN IMMEDIATE")
+                gid=new_game["id"]
+                p1=new_game["players"][0]["id"]
+                p2=new_game["players"][1]["id"]
+                for pos in (1,3):
+                    fixture.execute("""UPDATE game_properties SET owner_id=?,level=2
+                        WHERE game_id=? AND position=?""",(p1,gid,pos))
+                for pos in (11,13,14,16,18,19,21,23,24):
+                    fixture.execute("""UPDATE game_properties SET owner_id=?,level=3
+                        WHERE game_id=? AND position=?""",(p1,gid,pos))
+                for pos in (6,8,9):
+                    fixture.execute("""UPDATE game_properties SET owner_id=?,level=0
+                        WHERE game_id=? AND position=?""",(p2,gid,pos))
+                fixture.execute("UPDATE games SET houses_bank=1 WHERE id=?",(gid,))
+                fixture.commit()
+            finally:
+                fixture.close()
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-tab=properties]"))'),
+                "UI actualizada tras fixture de escasez")
+            cdp.eval(fake_reader)
+            cdp.eval('window.confirm=()=>true')
+            cdp.click('[data-tab=properties]')
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=buy-building][data-pos="1"]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Etiqueta del título:")'),
+                "autorización de título de casa escasa")
+            cdp.eval("window.__testCardText="+json.dumps(title_one_payload))
+            cdp.click('[data-cmd=auth-next]')
+            try:
+                eventually(lambda:cdp.eval(
+                    'document.body.innerText.includes("Última casa disponible")'),
+                    "solicitud sobre última casa")
+            except AssertionError:
+                snapshot=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+                print("DEBUG_SHORTAGE",snapshot["pending"],snapshot["bank"],
+                      snapshot["physical_actions"],
+                      [(p["position"],p["owner_id"],p["level"]) for p in
+                       snapshot["properties"] if p["position"] in (1,3,6,8,9)],
+                      cdp.eval('document.body.innerText.slice(0,1100)'))
+                raise
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.click('[data-cmd=building-request][data-pos="6"]')
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-cmd=resolve-building-shortage]"))'
+                ' && document.body.innerText.includes("Abrir subasta entre solicitantes")'),
+                "solicitudes competidoras")
+            cdp.click('[data-cmd=resolve-building-shortage]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Subasta de casa por escasez")'),
+                "subasta física de último edificio")
+            cdp.fill('#bid-player',p2)
+            cdp.fill('#bid-amount','80')
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.submit("#bid-form")
+            eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
+                .json()["game"]["auctions"][0]["winning_amount"]==80,
+                "registro de oferta en SQLite")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.click('[data-cmd=close-auction]')
+            try:
+                eventually(lambda:cdp.eval(
+                    'Boolean(document.querySelector("[data-cmd=physical]"))'),
+                    "adjudicación final de casa")
+            except AssertionError:
+                snapshot=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+                print("DEBUG_AUCTION_CLOSE",snapshot["pending"],snapshot["bank"],
+                      snapshot["physical_actions"],snapshot["auctions"],
+                      cdp.eval('document.body.innerText.slice(0,700)'))
+                raise
+            awarded=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert awarded["bank"]["houses"]==0
+            assert next(p["level"] for p in awarded["properties"] if p["position"]==1)==2
+            assert next(p["level"] for p in awarded["properties"] if p["position"]==6)==1
+            assert awarded["players"][1]["balance"]==1320,awarded["players"][1]
+            print("BUILDING_SHORTAGE_AUCTION_BROWSER_NFC=PASS")
             if cdp.exceptions:
                 raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")

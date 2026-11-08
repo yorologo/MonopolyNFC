@@ -175,6 +175,29 @@ una partida abierta. **Seleccionar y escanear una tarjeta existente sí es
 posible al registrar participantes de una partida nueva.** Ver
 [guía de prueba NFC](docs/nfc-smoke-test.md).
 
+## Bancarrota, subastas de piezas y negociaciones (DEMO)
+
+- Cuando el banco dispone de **una sola casa u hotel** y otro propietario
+  puede solicitar esa pieza, comprarla inicia una comprobación de escasez.
+  Desde **Partida**, otros interesados registran su solicitud y el banquero
+  confirma que no hay competencia, o abre una subasta con los solicitantes.
+  El pago y el inventario solo cambian al adjudicar la pieza; los títulos
+  permanecen con sus dueños. Se reutilizan el libro mayor y las subastas.
+- **Negociar un título hipotecado** está permitido sin construcciones en
+  el grupo: el comprador paga inmediatamente al banco el interés configurado
+  y puede optar por liquidar el capital en la misma operación. También se
+  admite transferir un título por importe cero con consentimiento de ambas
+  partes; el intercambio de múltiples títulos/cartas aún no está modelado.
+- Si un jugador insolvente debe a **acreedores diferentes**, la aplicación
+  rechaza distribuir automáticamente sus bienes y conserva íntegros sus
+  títulos, saldos y obligaciones. Esta situación requiere un procedimiento
+  reglamentario verificado para la edición; no se elige un acreedor arbitrario
+  ni se reporta una partida concluida.
+
+Se mantiene el perfil `DEMO_US_CLASSIC` como **DRAFT**. La política de
+impuestos, reclamación de rentas y subastas no se etiqueta como oficial
+hasta identificar el manual exacto de la caja.
+
 ## Verificar cambios
 
 
@@ -202,6 +225,7 @@ subastas y cartas físicas retenidas.
 - [Especificación íntegra v2.0](docs/especificacion_v2.md).
 - [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
 - [Correcciones verificadas tras la auditoría](docs/correcciones_auditoria_2026-11-08.md).
+- [Correcciones de la segunda auditoría](docs/correcciones_segunda_auditoria_2026-11-08.md).
 - [Auditoría inicial sin correcciones](docs/auditoria_tres_partidas_2026-11-08.md).
 - [Prueba NFC física](docs/nfc-smoke-test.md).
 

@@ -28,6 +28,7 @@ VALID_ACTIONS = {
     "MORTGAGE", "UNMORTGAGE", "TRADE", "CHOOSE_CARD",
     "JAIL_PAY", "JAIL_CARD", "JAIL_ROLL", "BANKRUPTCY",
     "PAUSE", "RESUME", "ABANDON", "CONFIRM_PHYSICAL",
+    "BUILDING_REQUEST", "RESOLVE_BUILDING_SHORTAGE",
 }
 TIME_MAX = 999_999_999
 
@@ -246,6 +247,7 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         dict(p, property_tag_id=linked_tags.get(p["position"]),
              name=titles[p["position"]]["name"], type=titles[p["position"]]["type"],
              price=titles[p["position"]]["price"],
+             mortgage=titles[p["position"]]["mortgage"],
              group=titles[p["position"]].get("group"),
              building_cost=titles[p["position"]].get("building_cost"))
         for p in props
@@ -270,7 +272,8 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         "id": g["id"], "status": game["status"], "mode": game["mode"],
         "require_player_cards": bool(game["require_player_cards"]),
         "profile": {"id": profile["id"], "status": profile["status"],
-                    "source": profile.get("source")},
+                    "source": profile.get("source"),
+                    "mortgage_interest_percent": profile["mortgage_interest_percent"]},
         "state_version": game["state_version"], "turn_order": game["turn_order"],
         "turn_number": game["turn_number"], "turn_state": game["turn_state"],
         "extra_roll": bool(game["extra_roll"]),
@@ -497,6 +500,47 @@ def _open_auction(conn: sqlite3.Connection, g: dict, pos: int) -> str:
     return aid
 
 
+def _buy_building(conn: sqlite3.Connection, g: dict, profile: dict,
+                  position: int, owner_id: str, req: str,
+                  bid_price: int | None = None) -> None:
+    """Mismo flujo y libro mayor para compra normal y edificio subastado."""
+    level,dh,dt,money=plan_build(profile,_properties(conn,g),position,owner_id,
+                                 "BUY_BUILDING")
+    price=-money if bid_price is None else bid_price
+    if _account(conn,g["id"],owner_id)["balance"] < price:
+        raise GameError("INSUFFICIENT_FUNDS","Saldo insuficiente para el edificio",422)
+    ev=_event(conn,g,"BUILDING_AUCTION_SETTLED" if bid_price is not None
+              else "BUY_BUILDING",owner_id,
+              {"position":position,"level":level,"price":price})
+    _transfer(conn,g,ev,owner_id,None,price,"building:"+ev,req)
+    conn.execute("UPDATE game_properties SET level=? WHERE game_id=? AND position=?",
+                 (level,g["id"],position))
+    conn.execute("""UPDATE games SET houses_bank=houses_bank+?,
+               hotels_bank=hotels_bank+? WHERE id=?""",(dh,dt,g["id"]))
+    _physical(conn,g,ev,"Coloca el edificio adjudicado sobre el título físico")
+
+
+def _building_rivals(conn: sqlite3.Connection, g: dict, profile: dict,
+                     kind: str, original_id: str) -> bool:
+    """Hay otro propietario que cumple condiciones y podría solicitar la pieza."""
+    props=_properties(conn,g)
+    for row in conn.execute("""SELECT id FROM game_players
+        WHERE game_id=? AND status='ACTIVE' AND id<>?""",
+        (g["id"],original_id)):
+        player_id=row["id"]
+        balance=_account(conn,g["id"],player_id)["balance"]
+        for p in props:
+            if p["owner_id"]!=player_id:continue
+            try:
+                new_level,_,_,money=plan_build(profile,props,p["position"],player_id,
+                                               "BUY_BUILDING")
+            except RuleError:
+                continue
+            if ("HOTEL" if new_level==5 else "HOUSE")==kind and balance>=-money:
+                return True
+    return False
+
+
 def _require_player_id(conn: sqlite3.Connection, g: dict, payload: dict,
                        field: str = "player_id") -> dict:
     return _player(conn, g["id"], _text(payload, field, 80))
@@ -556,7 +600,7 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
     }
     if action in current_actions:
         actor=_current(conn,g)["id"]
-    elif action in {"BID","CLAIM_RENT","BANKRUPTCY"}:
+    elif action in {"BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"}:
         actor=_text(data,"player_id",80)
         _player(conn,g["id"],actor)
         if action=="CLAIM_RENT":
@@ -581,6 +625,9 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
         actor=owner["owner_id"]
         if actor is None:
             raise GameError("NOT_OWNER","Este título pertenece al banco")
+    elif action=="RESOLVE_BUILDING_SHORTAGE":
+        p=_get_pending(g,"BUILDING_SHORTAGE")
+        actor=next(iter(p["requests"])) if len(p["requests"])==1 else None
     elif action=="CLOSE_AUCTION":
         p=_get_pending(g,"AUCTION")
         auction=_row(conn,"SELECT winning_player_id,winning_amount FROM auctions WHERE game_id=? AND id=?",
@@ -598,12 +645,20 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
         buyer_id=_text(data,"buyer_id",80)
         _player(conn,g["id"],buyer_id)
         _verify_game_card(conn,g,buyer_id,data.get("buyer_nfc_token"),action,"BUYER")
-    if action in {"BUY","CLOSE_AUCTION","CLAIM_RENT",
+    if action in {"BUY","CLOSE_AUCTION","CLAIM_RENT","BUILDING_REQUEST",
+                  "RESOLVE_BUILDING_SHORTAGE",
                   "BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP",
                   "MORTGAGE","UNMORTGAGE","TRADE"} and not (
-                      action=="CLOSE_AUCTION" and actor is None):
+                      action in {"CLOSE_AUCTION","RESOLVE_BUILDING_SHORTAGE"}
+                      and actor is None):
         if action in {"BUY","CLOSE_AUCTION"}:
-            pos=_get_pending(g)["position"]
+            p=_get_pending(g)
+            pos=p.get("building_requests",{}).get(actor,p["position"])
+        elif action=="RESOLVE_BUILDING_SHORTAGE":
+            p=_get_pending(g,"BUILDING_SHORTAGE")
+            pos=next(iter(p["requests"].values()))
+        elif action=="BUILDING_REQUEST":
+            pos=_strict_int(data,"position",0,39)
         elif action=="CLAIM_RENT":
             claim=_row(conn,"SELECT property_position FROM rent_claims WHERE game_id=? AND id=?",
                        (g["id"],_text(data,"claim_id",80)))
@@ -886,20 +941,53 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
                          (g["id"],))
             _event(conn, g, "EXTRA_ROLL_STARTED", active_now["id"])
             return
-        orders = [p["turn_order"] for p in conn.execute(
-            "SELECT turn_order FROM game_players WHERE game_id=? AND status='ACTIVE' ORDER BY turn_order",
-            (g["id"],))]
-        if len(orders) <= 1:
-            conn.execute("UPDATE games SET status='FINISHED',closed_at=? WHERE id=?",
-                         (_now(),g["id"]))
-            _event(conn, g, "GAME_FINISHED")
-            return
         next_orders = [order for order in orders if order > g["turn_order"]]
         next_order = min(next_orders) if next_orders else min(orders)
         conn.execute("""UPDATE games SET turn_order=?,turn_number=turn_number+1,
            consecutive_doubles=0,turn_state='AWAITING_ROLL' WHERE id=?""",
           (next_order, g["id"]))
         _event(conn, g, "TURN_STARTED", detail={"turn_order":next_order})
+        return
+
+    if action == "BUILDING_REQUEST":
+        p=_get_pending(g,"BUILDING_SHORTAGE")
+        player=_require_player_id(conn,g,data)
+        position=_strict_int(data,"position",0,39)
+        requests=dict(p["requests"])
+        if player["id"] in requests:
+            raise GameError("BUILDING_REQUEST_EXISTS","Ya solicitaste este edificio",422)
+        new_level,_,_,cost=plan_build(profile,_properties(conn,g),position,
+                                     player["id"],"BUY_BUILDING")
+        if ("HOTEL" if new_level==5 else "HOUSE")!=p["building_kind"]:
+            raise GameError("WRONG_BUILDING_TYPE","Debe ser la pieza escasa",422)
+        if _account(conn,g["id"],player["id"])["balance"] < -cost:
+            raise GameError("INSUFFICIENT_FUNDS","Saldo insuficiente",422)
+        requests[player["id"]]=position
+        _pending(conn,g,{**p,"requests":requests},"BLOCKED")
+        _event(conn,g,"BUILDING_REQUESTED",player["id"],{"position":position})
+        return
+
+    if action == "RESOLVE_BUILDING_SHORTAGE":
+        p=_get_pending(g,"BUILDING_SHORTAGE")
+        requests=p["requests"]
+        if len(requests)==1:
+            if data.get("confirmation")!="SIN COMPETENCIA":
+                raise GameError("CONFIRMATION_REQUIRED",
+                    "Confirma que ningún otro jugador solicita la pieza",422)
+            owner,position=next(iter(requests.items()))
+            _buy_building(conn,g,profile,position,owner,req)
+            _pending(conn,g,None)
+        else:
+            if data.get("confirmation")!="ABRIR SUBASTA":
+                raise GameError("CONFIRMATION_REQUIRED","Confirma la subasta",422)
+            position=next(iter(requests.values()))
+            aid=_open_auction(conn,g,position)
+            _pending(conn,g,{"kind":"AUCTION","auction_id":aid,
+                            "position":position,"auction_mode":"BUILDING",
+                            "building_kind":p["building_kind"],
+                            "building_requests":requests},"BLOCKED")
+            _event(conn,g,"BUILDING_SHORTAGE_AUCTION",detail={
+                "kind":p["building_kind"],"requests":requests})
         return
 
     if action == "BUY":
@@ -929,6 +1017,8 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         p=_get_pending(g,"AUCTION")
         player=_require_player_id(conn,g,data)
         amount=_strict_int(data,"amount",1)
+        if p.get("auction_mode")=="BUILDING" and player["id"] not in p["building_requests"]:
+            raise GameError("BUILDING_REQUEST_REQUIRED","No solicitaste este edificio",422)
         auc=_row(conn,"SELECT * FROM auctions WHERE id=? AND game_id=?",
                  (p["auction_id"],g["id"]))
         if amount < profile["auction_start"] or amount < auc["winning_amount"] + profile["auction_step"]:
@@ -981,16 +1071,23 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             winning_amount=winning["amount"]
             conn.execute("UPDATE auctions SET winning_player_id=?,winning_amount=? WHERE id=?",
                          (winner["id"],winning_amount,auc["id"]))
-            ev=_event(conn,g,"AUCTION_SETTLED",winner["id"],
-                      {"position":p["position"],"amount":winning_amount})
-            _transfer(conn,g,ev,winner["id"],None,winning_amount,
-                      "auction:"+auc["id"],req)
-            conn.execute("""UPDATE game_properties SET owner_id=?
-              WHERE game_id=? AND position=? AND owner_id IS NULL""",
-              (winner["id"],g["id"],p["position"]))
+            if p.get("auction_mode")=="BUILDING":
+                winner_pos=p["building_requests"].get(winner["id"])
+                if winner_pos is None:
+                    raise GameError("BUILDING_REQUEST_REQUIRED","Postor sin solicitud",422)
+                _buy_building(conn,g,profile,winner_pos,winner["id"],req,
+                              bid_price=winning_amount)
+            else:
+                ev=_event(conn,g,"AUCTION_SETTLED",winner["id"],
+                          {"position":p["position"],"amount":winning_amount})
+                _transfer(conn,g,ev,winner["id"],None,winning_amount,
+                          "auction:"+auc["id"],req)
+                conn.execute("""UPDATE game_properties SET owner_id=?
+                  WHERE game_id=? AND position=? AND owner_id IS NULL""",
+                  (winner["id"],g["id"],p["position"]))
+                _physical(conn,g,ev,"Entrega el título físico al ganador de la subasta")
             conn.execute("UPDATE auctions SET status='SETTLED' WHERE id=?",(auc["id"],))
-            _physical(conn,g,ev,"Entrega el título físico al ganador de la subasta")
-        queue=p.get("queue_rest",[])
+        queue=[] if p.get("auction_mode")=="BUILDING" else p.get("queue_rest",[])
         if queue:
             next_pos=queue[0]
             aid=_open_auction(conn,g,next_pos)
@@ -1071,7 +1168,22 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         if action in ("BUY_BUILDING","UNMORTGAGE","TRADE") and pending:
             raise GameError("DEBT_DUE","No se permiten operaciones voluntarias durante una deuda")
         props=_properties(conn,g)
-        if action in ("BUY_BUILDING","SELL_BUILDING"):
+        if action=="BUY_BUILDING":
+            new_level,_,_,cost=plan_build(profile,props,pos,owner_id,action)
+            if _account(conn,g["id"],owner_id)["balance"] < -cost:
+                raise GameError("INSUFFICIENT_FUNDS","Saldo insuficiente para construir",422)
+            houses,hotels=building_stock(props)
+            kind="HOTEL" if new_level==5 else "HOUSE"
+            bank_count=hotels if kind=="HOTEL" else houses
+            if bank_count==1 and _building_rivals(conn,g,profile,kind,owner_id):
+                _pending(conn,g,{"kind":"BUILDING_SHORTAGE","building_kind":kind,
+                                 "requests":{owner_id:pos}},"BLOCKED")
+                _event(conn,g,"BUILDING_SHORTAGE_STARTED",owner_id,
+                       {"position":pos,"kind":kind})
+                return
+            _buy_building(conn,g,profile,pos,owner_id,req)
+            return
+        if action == "SELL_BUILDING":
             new_level,dh,dt,money=plan_build(profile,props,pos,owner_id,action)
             if money<0:
                 if _account(conn,g["id"],owner_id)["balance"] < -money:
@@ -1125,25 +1237,37 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             return
         if action == "TRADE":
             buyer=_require_player_id(conn,g,data,"buyer_id")
-            amount=_strict_int(data,"amount",1)
+            amount=_strict_int(data,"amount",0)
             if buyer["id"]==owner_id:
                 raise GameError("WRONG_PLAYER","No puedes venderte a ti mismo")
-            if state["mortgaged"]:
-                raise GameError("RULE_NOT_VERIFIED","No se comercian hipotecas en esta demo")
             if config["type"]=="STREET":
                 group=color_positions(profile,config["group"])
                 if any(p["level"] for p in props if p["position"] in group):
                     raise GameError("BUILDINGS_PRESENT","Vende construcciones del grupo antes de negociar")
-            if _account(conn,g["id"],buyer["id"])["balance"]<amount:
-                raise GameError("INSUFFICIENT_FUNDS","Comprador sin fondos",422)
+            lift=data.get("unmortgage_on_transfer",False)
+            if type(lift) is not bool or (lift and not state["mortgaged"]):
+                raise GameError("INVALID_INPUT","Opción de hipoteca inválida",422)
+            principal=config["mortgage"] if state["mortgaged"] else 0
+            interest=(principal*profile["mortgage_interest_percent"]+99)//100 if principal else 0
+            bank_due=(principal if lift else 0)+interest
+            if _account(conn,g["id"],buyer["id"])["balance"]<amount+bank_due:
+                raise GameError("INSUFFICIENT_FUNDS",
+                                "El comprador no puede pagar el precio más las obligaciones de hipoteca",422)
             if data.get("seller_accepted") is not True or data.get("buyer_accepted") is not True:
                 raise GameError("CONSENT_REQUIRED","Ambas partes deben aceptar en pantalla",422)
             ev=_event(conn,g,"PROPERTY_TRADED",owner_id,
-                      {"position":pos,"buyer":buyer["id"],"amount":amount})
-            _transfer(conn,g,ev,buyer["id"],owner_id,amount,"trade:"+ev,req)
-            conn.execute("UPDATE game_properties SET owner_id=? WHERE game_id=? AND position=?",
-                         (buyer["id"],g["id"],pos))
-            _physical(conn,g,ev,"Entrega el título físico al comprador")
+                      {"position":pos,"buyer":buyer["id"],"amount":amount,
+                       "mortgage":principal,"bank_due":bank_due,
+                       "unmortgage_on_transfer":lift})
+            if amount:
+                _transfer(conn,g,ev,buyer["id"],owner_id,amount,"trade:"+ev,req)
+            if bank_due:
+                _transfer(conn,g,ev,buyer["id"],None,bank_due,"tradebank:"+ev,req)
+            conn.execute("""UPDATE game_properties SET owner_id=?,mortgaged=?
+                         WHERE game_id=? AND position=?""",
+                         (buyer["id"],int(bool(state["mortgaged"] and not lift)),g["id"],pos))
+            _physical(conn,g,ev,"Entrega el título físico al comprador"+
+                      (" con hipoteca vigente" if state["mortgaged"] and not lift else ""))
             return
 
     if action == "CHOOSE_CARD":
@@ -1244,6 +1368,18 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             raise GameError("WRONG_PLAYER","Solo puede liquidarse al deudor")
         if _text(data,"confirmation")!="QUIEBRA":
             raise GameError("CONFIRMATION_REQUIRED","Escribe QUIEBRA para continuar",422)
+        obligations=conn.execute("""SELECT creditor_id,amount FROM debts
+            WHERE game_id=? AND debtor_id=? AND status='OPEN'""",
+            (g["id"],debtor["id"])).fetchall()
+        # Una deuda con varios acreedores NO equivale a una quiebra
+        # frente a uno de ellos: no asignar todos los bienes a quien
+        # aparezca primero ni liquidar deudas ajenas silenciosamente.
+        if any(d["creditor_id"]!=debt["creditor_id"] for d in obligations):
+            raise GameError("MULTIPLE_CREDITORS_UNRESOLVED",
+                "Existen obligaciones con acreedores diferentes. No se pueden "
+                "transferir todos los activos a uno solo sin una regla de "
+                "liquidación verificada para esta edición.",409)
+        total_due=sum(d["amount"] for d in obligations)
         props=_properties(conn,g)
         owned=[s for s in props if s["owner_id"]==debtor["id"]]
         refund=sum((5 if s["level"]==5 else s["level"])
@@ -1252,7 +1388,7 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         cash=_account(conn,g["id"],debtor["id"])["balance"]
         available=cash+refund+sum(prop_by_position(profile,s["position"])["mortgage"]
               for s in owned if not s["mortgaged"])
-        if available>=debt["amount"]:
+        if available>=total_due:
             raise GameError("LIQUIDATION_REQUIRED",
                             "Aún puedes pagar la deuda vendiendo construcciones o hipotecando")
         cards=[dict(row) for row in conn.execute("""SELECT * FROM game_held_jail_cards

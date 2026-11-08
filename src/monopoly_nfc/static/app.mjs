@@ -111,6 +111,11 @@ async function commitAction(action,data,expectedVersion) {
   return await mutate("/api/v1/games/"+encodeURIComponent(g.id)+"/actions",
     {action,data,expected_version:expectedVersion}, result => {
       server.game=result.game;
+      if (result.game.pending?.kind==="BUILDING_SHORTAGE" ||
+          (result.game.pending?.kind==="AUCTION" &&
+           result.game.pending.auction_mode==="BUILDING")) {
+        server.tab="game";
+      }
       if (result.game.status === "ABANDONED" || result.game.status === "FINISHED") {
         server.tab="game";
       }
@@ -120,7 +125,11 @@ function cardActor(g,action,data) {
   const currentId=g.players.find(p=>p.turn_order===g.turn_order)?.id;
   if (["CONFIRM_MOVE","BUY","JAIL_PAY","JAIL_CARD","JAIL_ROLL",
        "CHOOSE_CARD","RENT_DICE"].includes(action)) return currentId;
-  if(["BID","CLAIM_RENT","BANKRUPTCY"].includes(action)) return data.player_id;
+  if(["BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"].includes(action)) return data.player_id;
+  if(action==="RESOLVE_BUILDING_SHORTAGE" && g.pending?.kind==="BUILDING_SHORTAGE") {
+    const requests=Object.keys(g.pending.requests||{});
+    return requests.length===1 ? requests[0] : null;
+  }
   if(action==="PAY_DEBT")return g.debts.find(d=>d.id===data.debt_id)?.debtor_id;
   if(action==="CLOSE_AUCTION") {
     const auction=g.auctions.find(a=>a.id===g.pending?.auction_id);
@@ -136,13 +145,14 @@ function cardActor(g,action,data) {
 }
 function actionProperty(g,action,data,actor) {
   if(action==="BUY" || (action==="CLOSE_AUCTION" && actor)) {
-    return g.properties.find(p=>p.position===g.pending?.position);
+    const pos=g.pending?.building_requests?.[actor]??g.pending?.position;
+    return g.properties.find(p=>p.position===pos);
   }
-  if(action==="PAY_DEBT") {
-    const debt=g.debts.find(d=>d.id===data.debt_id);
-    if(debt?.creditor_id)addParticipant(debt.creditor_id,
-      "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
-      "creditor_nfc_token");
+  if(action==="RESOLVE_BUILDING_SHORTAGE" && actor) {
+    return g.properties.find(p=>p.position===g.pending?.requests?.[actor]);
+  }
+  if(action==="BUILDING_REQUEST") {
+    return g.properties.find(p=>p.position===data.position);
   }
   if(action==="CLAIM_RENT") {
     const claim=g.claims.find(c=>c.id===data.claim_id);
@@ -163,6 +173,12 @@ function requiredScans(g,action,data) {
     if(!participant?.card_id)throw new Error("El participante no tiene tarjeta NFC asignada.");
     scans.push({field:"nfc_token",kind:"PLAYER",tagId:participant.card_id,
       label:"Tarjeta de "+participant.name});
+  }
+  if(action==="PAY_DEBT") {
+    const debt=g.debts.find(d=>d.id===data.debt_id);
+    if(debt?.creditor_id)addParticipant(debt.creditor_id,
+      "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
+      "creditor_nfc_token");
   }
   if(action==="TRADE") {
     const buyer=g.players.find(p=>p.id===data.buyer_id);
@@ -361,12 +377,18 @@ function pendingPanel(g) {
   if(p.kind==="AUCTION") {
     const auction=g.auctions.find(x=>x.id===p.auction_id);
     const highest=auction?.winning_player_id;
-    return '<div class="action-box"><h2>Subasta · casilla '+html(p.position)+'</h2>'+
+    const building=p.auction_mode==="BUILDING";
+    const bidders=g.players.filter(x=>x.status==="ACTIVE"&&
+      (!building||Object.prototype.hasOwnProperty.call(p.building_requests,x.id)));
+    return '<div class="action-box"><h2>'+(building?
+      'Subasta de '+(p.building_kind==="HOTEL"?"hotel":"casa")+' por escasez':
+      'Subasta · casilla '+html(p.position))+'</h2>'+
       '<p>Puja líder: <strong>'+money(auction?.winning_amount)+'</strong> · '+
       html(highest?playerName(g,highest):"Sin ofertas")+'</p>'+
       '<form id="bid-form"><label for="bid-player">Postor</label>'+
-      '<select id="bid-player" name="player_id">'+choice(g.players.filter(x=>x.status==="ACTIVE")
-          .map(x=>[x.id,x.icon+" "+x.name]))+'</select>'+
+      '<select id="bid-player" name="player_id">'+choice(bidders
+          .map(x=>[x.id,x.icon+" "+x.name+(building?
+          " · "+g.properties.find(prop=>prop.position===p.building_requests[x.id])?.name:"")]))+'</select>'+
       '<label for="bid-amount">Importe de oferta</label>'+
       '<input id="bid-amount" name="amount" type="number" min="1" step="1" required value="'+
       Math.max(1,(auction?.winning_amount||0)+1)+'">'+
@@ -391,6 +413,39 @@ function pendingPanel(g) {
     return '<div class="action-box"><h2>Dados exclusivos para renta</h2>'+
       '<p class="muted">Esta tirada no mueve la ficha ni cuenta como doble del turno.</p>'+
       fieldsDice("Calcular servicio público")+'</div>';
+  }
+  if(p.kind==="BUILDING_SHORTAGE") {
+    const requests=p.requests||{};
+    const interested=Object.keys(requests);
+    const contenderOptions=[];
+    for(const player of g.players.filter(x=>x.status==="ACTIVE"&&
+        !Object.prototype.hasOwnProperty.call(requests,x.id))) {
+      for(const prop of g.properties.filter(x=>x.type==="STREET"&&
+          x.owner_id===player.id && x.level<5 && !x.mortgaged &&
+          player.balance>=x.building_cost)) {
+        const group=g.properties.filter(x=>x.type==="STREET"&&x.group===prop.group);
+        const levels=group.map(x=>x.level+(x.position===prop.position?1:0));
+        if(!group.every(x=>x.owner_id===player.id&&!x.mortgaged) ||
+           Math.max(...levels)-Math.min(...levels)>1)continue;
+        if((prop.level===4?"HOTEL":"HOUSE")!==p.building_kind)continue;
+        if(prop.level===4 && group.some(x=>x.level<4))continue;
+        contenderOptions.push('<button class="secondary" data-cmd="building-request" '+
+          'data-player="'+html(player.id)+'" data-pos="'+prop.position+'">'+
+          html(player.name)+' · '+html(prop.name)+'</button>');
+      }
+    }
+    return '<div class="action-box"><h2>Última '+
+      (p.building_kind==="HOTEL"?"plaza de hotel":"casa disponible")+'</h2>'+
+      '<p>La oferta de edificios es limitada. El banquero debe preguntar '+
+      'si otros propietarios desean comprar esta misma pieza.</p>'+
+      '<p class="small muted">Solicitudes: '+
+      interested.map(id=>html(playerName(g,id))+' · '+
+        html(g.properties.find(prop=>prop.position===requests[id])?.name)).join("; ")+
+      '</p>'+(contenderOptions.length?'<div class="list">'+contenderOptions.join("")+
+        '</div>':'<p class="small muted">No hay más construcciones elegibles que solicitar.</p>')+
+      '<button class="primary full" data-cmd="resolve-building-shortage">'+
+        (interested.length>1?'Abrir subasta entre solicitantes':
+         'Confirmar que no hay otro comprador')+'</button></div>';
   }
   if(p.kind==="BANK_AUCTION_QUEUE") {
     return '<div class="action-box"><h2>Subastas obligatorias tras quiebra</h2>'+
@@ -543,7 +598,8 @@ function renderProperties() {
           '<button class="secondary" data-cmd="liquidate-group" data-pos="'+p.position+'">Liquidar grupo</button>':"")+
        (!p.mortgaged?'<button class="secondary" data-cmd="mortgage" data-pos="'+p.position+'">Hipotecar</button>':
           (!g.pending?'<button class="secondary" data-cmd="unmortgage" data-pos="'+p.position+'">Levantar hipoteca</button>':""))+
-       (!g.pending && !p.mortgaged?'<button class="secondary" data-cmd="trade" data-pos="'+p.position+'">Vender</button>':"")+
+       (!g.pending?'<button class="secondary" data-cmd="trade" data-pos="'+p.position+'">'+
+          (p.mortgaged?"Negociar título hipotecado":"Vender / negociar")+'</button>':"")+
        '</div>':"")+'</div></div></div>';
   }).join("");
   return '<div class="eyebrow">Banca virtual · 28 títulos</div><h1>Propiedades</h1>'+
@@ -845,6 +901,15 @@ document.addEventListener("click",async event=>{
     else if(cmd==="buy")await run("BUY");
     else if(cmd==="open-auction")await run("OPEN_AUCTION");
     else if(cmd==="close-auction")await run("CLOSE_AUCTION");
+    else if(cmd==="building-request")await run("BUILDING_REQUEST",{
+      player_id:button.dataset.player,position:Number(button.dataset.pos)});
+    else if(cmd==="resolve-building-shortage"){
+      const requests=Object.keys(server.game?.pending?.requests||{});
+      const confirmation=requests.length>1?"ABRIR SUBASTA":"SIN COMPETENCIA";
+      if(!confirm(requests.length>1?"¿Abrir subasta por escasez de edificios?":
+          "¿Confirmas que ningún otro jugador desea la última pieza?"))return;
+      await run("RESOLVE_BUILDING_SHORTAGE",{confirmation});
+    }
     else if(cmd==="choose-card")await run("CHOOSE_CARD",{card_id:button.dataset.cardId});
     else if(cmd==="scan-player") {
       useNfc(async text=>{
@@ -899,10 +964,20 @@ document.addEventListener("click",async event=>{
       if(!selected)return;
       const buyer=potential.find(p=>p.name.toLowerCase()===selected.trim().toLowerCase())?.id;
       if(!buyer)throw new Error("Selecciona exactamente un comprador de la lista.");
-      const amount=Number(window.prompt("Precio de venta ($ Monopoly):"));
-      if(!Number.isSafeInteger(amount)||amount<1)throw new Error("Precio inválido");
-      if(!confirm("¿Confirman AMBAS partes la transferencia de título y dinero?"))return;
+      const amountText=window.prompt("Precio de venta ($ Monopoly, 0 si se regala):");
+      if(amountText===null)return;
+      if(!/^\d+$/.test(amountText.trim()))throw new Error("Introduce el importe explícitamente.");
+      const amount=Number(amountText);
+      if(!Number.isSafeInteger(amount))throw new Error("Precio inválido");
+      const mortgage=prop.mortgaged?prop.mortgage:0;
+      const interest=Math.ceil(mortgage*server.game.profile.mortgage_interest_percent/100);
+      const lift=prop.mortgaged?confirm("El comprador pagará "+money(interest)+
+        " al banco para conservar la hipoteca. ¿Desea levantarla inmediatamente pagando también "+
+        money(mortgage)+" de capital?"):false;
+      if(!confirm("¿Confirman AMBAS partes la transferencia del título por "+money(amount)+
+          (mortgage?" y "+money(interest+(lift?mortgage:0))+" al banco":"")+"?"))return;
       await run("TRADE",{position,buyer_id:buyer,amount,
+        unmortgage_on_transfer:lift,
         seller_accepted:true,buyer_accepted:true});
     } else if(cmd==="auth-next") {
       scanNextAuthorization();
