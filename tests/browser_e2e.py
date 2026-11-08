@@ -110,6 +110,9 @@ def run():
             card=prepare("PLAYER",f"chromium-card-test-{idx:012d}",instance=instance)
             verify(card["tag_id"],card["payload"],instance)
             physical_cards.append(card)
+        title_card=prepare("PROPERTY","chromium-title-test-0001",
+                           "DEMO_US_CLASSIC",3,instance)
+        verify(title_card["tag_id"],title_card["payload"],instance)
         port=free_port()
         url=f"http://localhost:{port}"
         env=os.environ.copy()
@@ -343,6 +346,66 @@ def run():
             assert all(p["card_id"] for p in new_game["players"])
             assert not any(c["payload"] in str(new_game) for c in physical_cards)
             print("CARD_REUSE_PER_GAME_UI_SIMULATION=PASS")
+
+            # Transacción: la J no basta cuando la propiedad tiene P vinculada.
+            cdp.fill("#die-a","1")
+            cdp.fill("#die-b","2")
+            cdp.submit("#dice-form")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=confirm-move]"))'),
+                       "nueva tirada en partida NFC")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click("[data-cmd=confirm-move]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=buy]"))'),
+                       "confirmación de movimiento con J")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click("[data-cmd=buy]")
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Etiqueta del título:")'),
+                "etiqueta de propiedad obligatoria")
+            pre_purchase=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert pre_purchase["players"][0]["balance"]==1500
+            cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+            cdp.click("[data-cmd=auth-next]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=physical]"))'),
+                       "compra confirmada con J y P")
+            after_purchase=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert after_purchase["players"][0]["balance"]==1440
+            assert next(p for p in after_purchase["properties"] if p["position"]==3)["owner_id"]==new_game["players"][0]["id"]
+            cdp.click("[data-cmd=physical]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=end-turn]"))'),
+                       "actualización de material físico")
+            cdp.click("[data-cmd=end-turn]")
+            eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
+                       "turno dos")
+            print("NFC_J_PLUS_PROPERTY_P_PURCHASE=PASS")
+
+            # Venta: NFC del vendedor, luego comprador, luego título P.
+            cdp.click('[data-tab=properties]')
+            cdp.eval("""window.confirm=()=>true;
+              window.prompt=(message)=>{
+                if(message.startsWith("Nombre del comprador"))return "Nueva persona 2";
+                if(message.startsWith("Precio de venta"))return "100";
+                return "ABANDONAR";
+              }""")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=trade][data-pos="3"]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
+                "validación de la tarjeta compradora")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.click("[data-cmd=auth-next]")
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Etiqueta del título:")'),
+                "validación de etiqueta P del trato")
+            cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+            cdp.click("[data-cmd=auth-next]")
+            eventually(lambda:cdp.eval(
+                'Boolean(document.querySelector("[data-cmd=physical]"))'),
+                "venta autorizada con J vendedor J comprador y P")
+            transfer=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert [p["balance"] for p in transfer["players"]]==[1540,1400],transfer["players"]
+            assert next(p for p in transfer["properties"] if p["position"]==3)["owner_id"]==new_game["players"][1]["id"]
+            print("NFC_TWO_PLAYERS_PLUS_PROPERTY_TRADE=PASS")
             if cdp.exceptions:
                 raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")

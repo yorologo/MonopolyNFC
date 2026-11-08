@@ -21,20 +21,26 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
 - Compras, subastas, rentas optativas y su caducidad, construcción/venta
   uniforme, hoteles, inventario, hipotecas, levantamiento, negociación
   simple y obligaciones por deudas.
-- Insolvencia asistida DEMO y cola de subastas al banco en determinadas
-  condiciones; acciones físicas pendientes y confirmadas.
+- Bancarrota DEMO ante banco u otro jugador, incluidas transferencias de
+  hipotecas, intereses de títulos heredados, cartas de cárcel y subastas
+  obligatorias si quedan dos o más participantes; turno del eliminado omitido.
+  Acciones físicas pendientes siguen requiriendo confirmación.
 - NFC NDEF J y P permanentes: reserva/activación mediante relectura y
   consulta. La tarjeta J identifica material físico, no a una persona; se
   asigna temporalmente a un participante y ficha en cada partida. El modo NFC
-  exige una tarjeta J única por participante; la DEMO sin tarjetas se conserva.
-- SQLite con FK, WAL, 3 migraciones comprobadas, libro mayor de dos
+  exige una J única por participante, lecturas contextuales para operaciones
+  económicas y las P cuando estén vinculadas. La DEMO sin tarjetas se conserva.
+- SQLite con FK, WAL, 4 migraciones comprobadas, inventario por ejemplar de
+  cartas de cárcel retenidas, libro mayor de dos
   asientos, clave causal, versionado optimista, idempotencia, API y
   recuperación, backups online verificados y restauración offline con staging.
 - Servidor Waitress loopback, control de Origin/Host/CSRF, cookie y PIN
   local para administración.
 
-**Importante:** estas pruebas incluyen simulación de acciones y API, pero no
-acreditan una partida completa con piezas ni comprobación de Web NFC físico.
+**Importante:** se han completado tres partidas **simuladas** con ganador
+(2, 4 y 6 participantes), además de recorridos de Chromium headless con NFC
+simulado. No acreditan una partida completa con piezas reales ni la lectura
+Web NFC física en Chrome Android.
 
 ## Modelo de identidad y material NFC (8 de noviembre de 2026)
 
@@ -98,12 +104,13 @@ contacta un tag NDEF físico: esa evidencia sigue pendiente.
 2. Validar y revisar la totalidad de la matriz T-001..T-110 de
    [especificación v2.0](especificacion_v2.md). Las pruebas automatizadas
    existentes no equivalen a aprobar esa matriz completa.
-3. Implementar y verificar los casos reglamentarios que siguen bloqueados,
-   particularmente subastas de edificios escasos, acuerdos con múltiples
-   títulos/cartas, transferencia de hipotecas y reglas de insolvencia de
-   la edición; la DEMO no debe interpretarse como una implementación universal.
-4. Completar contexto NFC de todas las transacciones oficiales. La
-   lectura NDEF por sí misma no autentica a su poseedor.
+3. Verificar o implementar únicamente las reglas fuera del alcance corregido:
+   subastas de edificios escasos, acuerdos de varios títulos/cartas,
+   intercambios voluntarios de títulos hipotecados y variantes específicas del
+   manual de la edición física. La DEMO no implementa universalmente todas ellas.
+4. Completar pruebas de hardware y definir el nivel de confianza NFC
+   requerido: la presencia de un token NDEF clonable no constituye
+   autenticación criptográfica de la persona ni prueba infalsificable de lectura.
 5. Cotejar 32 cartas, sin asumir que los efectos DEMO corresponden exactamente.
 6. Probar etiquetas físicas en Chrome Android (escribir, leer, reabrir,
    releer), reconectar Termux y jugar partidas de 2, 4 y 6 personas
@@ -120,6 +127,13 @@ commit, no corregir balances silenciosamente.
 
 No es una plataforma de pagos. Todos los importes representan unidades de
 Monopoly ficticias y ningún escaneo solitario modifica dinero.
+
+## Correcciones posteriores a la auditoría
+
+El [informe inicial](auditoria_tres_partidas_2026-11-08.md) queda conservado
+como evidencia histórica. La implementación y sus pruebas posteriores están
+en [correcciones de la auditoría](correcciones_auditoria_2026-11-08.md).
+El perfil permanece expresamente en modo **DEMO**, no OFFICIAL_STRICT.
 
 **Clasificación de entrega:** aplicación DEMO ejecutable / software
 experimental funcional; **no release oficial final ni certificación NFC**.

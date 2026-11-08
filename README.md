@@ -60,8 +60,9 @@ Si los checksums o el esquema son inesperados, falla sin sobrescribirlos.
 1. Abre `http://localhost:8080` y elige **Crear partida DEMO sin NFC**
    o **Crear partida con tarjetas NFC**. Esta última requiere al menos dos
    tarjetas de jugador preparadas y verificadas previamente en **Más**.
-2. Registra entre **2 y 6 participantes** con fichas diferentes. Los $1,500
-   iniciales se acreditan una vez por registro.
+2. Decidan el primer turno lanzando dados físicos y registra entre **2 y 6 participantes**
+   en el orden establecido, con fichas diferentes. Los $1,500 iniciales
+   se acreditan una vez por registro.
 3. Lanza los **dos dados físicos** e introduce sus resultados. Mueve la ficha
    a la posición indicada y confirma el movimiento.
 4. Resuelve la casilla: compra/subasta, renta, carta, impuesto o cárcel.
@@ -88,13 +89,25 @@ en la siguiente, sin arrastrar saldos, títulos o nombres.
   elegida, tarjeta J asignada, dinero, propietarios, construcciones y eventos.
 - **Con tarjetas NFC**: cada participante debe tener una tarjeta J activa y
   exclusiva en esa partida; no se puede iniciar sin las vinculaciones.
+  Para confirmar movimientos y operaciones económicas, se escanea la tarjeta
+  J del participante correspondiente. Las rentas requieren las tarjetas del
+  propietario y del deudor; las negociaciones requieren ambas tarjetas.
+  Cuando un título tiene etiqueta P vinculada, se exige su lectura para
+  compras, cobros, hipotecas y otras transferencias de ese título. Si una
+  liquidación afecta varias propiedades, se verifican todas las etiquetas P
+  vinculadas; en pagos de deudas entre jugadores se comprueban las tarjetas
+  tanto del deudor como del acreedor. El lector
+  solicita cada tarjeta por separado, con confirmación final tras validación
+  atómica. El acto de acercar una tarjeta **nunca** mueve dinero por sí solo.
 - **Sin NFC**: sigue disponible una DEMO para probar la banca aun sin etiquetas.
 - No se guarda ningún registro de personas persistente entre partidas.
 
-Una lectura NFC no transfiere dinero por sí sola. Las operaciones DEMO
-siguen requiriendo acciones explícitas en la pantalla; **todavía no está
-certificado un protocolo NFC obligatorio para cada transacción real**. Una
-etiqueta NDEF genérica puede clonarse y no autentica criptográficamente al portador.
+Las lecturas Web NFC se han probado mediante **simulaciones de eventos NDEF
+con Chromium**, incluyendo compras con J+P y tratos con J+J+P, pero todavía
+**falta validación de escritura/lectura y escaneo físico real en Chrome Android**.
+El token NDEF almacenado no es un secreto criptográfico resistente a clonación;
+la autorización contextual evita operaciones accidentales o tarjetas equivocadas,
+pero no acredita la presencia física irrefutable del portador.
 
 ## Seguridad y recuperación
 
@@ -156,13 +169,17 @@ git status --short
 
 
 Las pruebas cubren reglas puras, SQLite, API, concurrencia, recibos, reinicios,
-backups, NFC simulado y simulaciones reproducibles con 2, 4 y 6 jugadores.
+backups, NFC simulado y **tres partidas completas con ganador** (2, 4 y 6
+jugadores). También incluyen quiebra por banco/jugador, hipotecas heredadas,
+subastas y cartas físicas retenidas.
 **No** sustituyen el cotejo reglamentario de la caja real, ni una partida física.
 
 ## Fuentes y límites de entrega
 
 - [Especificación íntegra v2.0](docs/especificacion_v2.md).
 - [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
+- [Correcciones verificadas tras la auditoría](docs/correcciones_auditoria_2026-11-08.md).
+- [Auditoría inicial sin correcciones](docs/auditoria_tres_partidas_2026-11-08.md).
 - [Prueba NFC física](docs/nfc-smoke-test.md).
 
 Quedan pendientes para un modo `OFFICIAL_STRICT` real: identificar la

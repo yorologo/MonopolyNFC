@@ -38,7 +38,7 @@ class RestoreTests(unittest.TestCase):
         after=get_game(self.game["id"],self.instance)
         self.assertEqual(after["state_version"],original)
         self.assertEqual(len(after["players"]),1)
-        self.assertEqual(check_database(self.instance)["schema_version"],3)
+        self.assertEqual(check_database(self.instance)["schema_version"],4)
 
     def test_corrupt_backup_does_not_replace_functional_database(self):
         self.register("restore-join-000000000001","Uno","🚗")

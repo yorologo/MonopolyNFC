@@ -101,17 +101,176 @@ async function mutate(url, data, callback) {
     render();
   }
 }
-async function run(action,data={}) {
+let pendingAuthorization = null;
+async function commitAction(action,data,expectedVersion) {
   const g=server.game;
-  if (!g) return;
+  if (!g) return false;
   return await mutate("/api/v1/games/"+encodeURIComponent(g.id)+"/actions",
-    {action,data,expected_version:g.state_version}, result => {
+    {action,data,expected_version:expectedVersion}, result => {
       server.game=result.game;
       if (result.game.status === "ABANDONED" || result.game.status === "FINISHED") {
-        // Mostrar resultado hasta volver al inicio con «Nueva partida».
         server.tab="game";
       }
     });
+}
+function cardActor(g,action,data) {
+  const currentId=g.players.find(p=>p.turn_order===g.turn_order)?.id;
+  if (["CONFIRM_MOVE","BUY","JAIL_PAY","JAIL_CARD","JAIL_ROLL",
+       "CHOOSE_CARD","RENT_DICE"].includes(action)) return currentId;
+  if(["BID","CLAIM_RENT","BANKRUPTCY"].includes(action)) return data.player_id;
+  if(action==="PAY_DEBT")return g.debts.find(d=>d.id===data.debt_id)?.debtor_id;
+  if(action==="CLOSE_AUCTION") {
+    const auction=g.auctions.find(a=>a.id===g.pending?.auction_id);
+    const bidder=g.players.find(p=>p.id===auction?.winning_player_id);
+    return bidder && bidder.status==="ACTIVE" && bidder.balance>=auction.winning_amount
+      ? bidder.id : null;
+  }
+  if(["BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP","MORTGAGE",
+      "UNMORTGAGE","TRADE"].includes(action)) {
+    return g.properties.find(p=>p.position===data.position)?.owner_id;
+  }
+  return null;
+}
+function actionProperty(g,action,data,actor) {
+  if(action==="BUY" || (action==="CLOSE_AUCTION" && actor)) {
+    return g.properties.find(p=>p.position===g.pending?.position);
+  }
+  if(action==="PAY_DEBT") {
+    const debt=g.debts.find(d=>d.id===data.debt_id);
+    if(debt?.creditor_id)addParticipant(debt.creditor_id,
+      "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
+      "creditor_nfc_token");
+  }
+  if(action==="CLAIM_RENT") {
+    const claim=g.claims.find(c=>c.id===data.claim_id);
+    return g.properties.find(p=>p.position===claim?.property_position);
+  }
+  if(["BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP","MORTGAGE",
+      "UNMORTGAGE","TRADE"].includes(action)) {
+    return g.properties.find(p=>p.position===data.position);
+  }
+  return null;
+}
+function requiredScans(g,action,data) {
+  if(!g.require_player_cards)return [];
+  const actor=cardActor(g,action,data);
+  const scans=[];
+  if(actor) {
+    const participant=g.players.find(p=>p.id===actor);
+    if(!participant?.card_id)throw new Error("El participante no tiene tarjeta NFC asignada.");
+    scans.push({field:"nfc_token",kind:"PLAYER",tagId:participant.card_id,
+      label:"Tarjeta de "+participant.name});
+  }
+  if(action==="TRADE") {
+    const buyer=g.players.find(p=>p.id===data.buyer_id);
+    if(!buyer?.card_id)throw new Error("El comprador no tiene tarjeta NFC asignada.");
+    scans.push({field:"buyer_nfc_token",kind:"PLAYER",tagId:buyer.card_id,
+      label:"Tarjeta de "+buyer.name+" (comprador)"});
+  }
+  function addParticipant(id,label,field,index=null) {
+    const participant=g.players.find(p=>p.id===id);
+    if(!participant?.card_id)throw new Error("Falta tarjeta NFC del participante "+label+".");
+    scans.push({field,index,kind:"PLAYER",tagId:participant.card_id,label});
+  }
+  if(action==="CLAIM_RENT") {
+    const claim=g.claims.find(c=>c.id===data.claim_id);
+    if(claim)addParticipant(claim.debtor_id,
+      "Tarjeta de "+playerName(g,claim.debtor_id)+" (pago de renta)",
+      "debtor_nfc_token");
+  }
+  if(action==="CHOOSE_CARD" && g.pending?.kind==="CARD_SELECT") {
+    const card=g.cards?.[g.pending.deck]?.find(c=>c.id===data.card_id);
+    if(card?.effect==="COLLECT_EACH") {
+      g.players.filter(p=>p.status==="ACTIVE"&&p.id!==actor)
+        .forEach(p=>addParticipant(p.id,
+          "Tarjeta de "+p.name+" (paga por carta)",
+          "other_player_tokens",p.id));
+    }
+  }
+  if(action==="BANKRUPTCY") {
+    const debt=g.debts.find(d=>d.id===g.pending?.debt_id);
+    const titles=g.properties.filter(p=>p.owner_id===data.player_id);
+    if(debt?.creditor_id) {
+      addParticipant(debt.creditor_id,
+        "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
+        "creditor_nfc_token");
+    }
+    titles.filter(p=>p.property_tag_id).forEach(p=>
+      scans.push({field:"property_nfc_tokens",index:String(p.position),
+        kind:"PROPERTY",tagId:p.property_tag_id,
+        label:"Etiqueta del título "+p.name}));
+  }
+  if(action==="LIQUIDATE_GROUP") {
+    const selected=g.properties.find(p=>p.position===data.position);
+    if(selected?.type==="STREET") {
+      g.properties.filter(p=>p.type==="STREET" && p.group===selected.group &&
+        p.position!==selected.position && p.property_tag_id).forEach(p=>
+          scans.push({field:"property_nfc_tokens",index:String(p.position),
+            kind:"PROPERTY",tagId:p.property_tag_id,
+            label:"Etiqueta del título "+p.name}));
+    }
+  }
+  const property=actionProperty(g,action,data,actor);
+  if(property?.property_tag_id) {
+    scans.push({field:"nfc_property_token",kind:"PROPERTY",
+      tagId:property.property_tag_id,
+      label:"Etiqueta del título: "+property.name});
+  }
+  return scans;
+}
+function authorizationPanel() {
+  const pending=pendingAuthorization;
+  if(!pending || pending.next>=pending.scans.length)return "";
+  const scan=pending.scans[pending.next];
+  return '<section class="card warn"><h2>Autorizar '+html(pending.action)+'</h2>'+
+    '<p>Presenta <strong>'+html(scan.label)+'</strong>. '+
+    (pending.next+1)+' de '+pending.scans.length+' lecturas NFC.</p>'+
+    '<p class="small muted">Ninguna operación se confirma hasta completar todas las lecturas y verificar el estado de la partida.</p>'+
+    '<div class="button-row"><button class="primary" data-cmd="auth-next">Escanear esta tarjeta</button>'+
+    '<button class="secondary" data-cmd="auth-cancel">Cancelar operación</button></div></section>';
+}
+function scanNextAuthorization() {
+  const pending=pendingAuthorization;
+  if(!pending || pending.next>=pending.scans.length)return;
+  const scan=pending.scans[pending.next];
+  useNfc(async text=>{
+    try{
+      // Primero comprobamos el tipo y la asociación de la tarjeta leída;
+      // el servidor vuelve a comprobarla dentro del commit atómico.
+      const result=await api("/api/v1/nfc/resolve",{
+        method:"POST",body:{payload:text},
+      });
+      if(result.kind!==scan.kind || result.tag_id!==scan.tagId) {
+        throw new Error("Etiqueta incorrecta: se esperaba "+scan.label+".");
+      }
+      if(pendingAuthorization!==pending)return;
+      if(scan.index!==null && scan.index!==undefined) {
+        const bag=pending.data[scan.field]||{};
+        pending.data[scan.field]={...bag,[scan.index]:text};
+      } else pending.data[scan.field]=text;
+      pending.next++;
+      if(pending.next===pending.scans.length) {
+        pendingAuthorization=null;
+        await commitAction(pending.action,pending.data,pending.expectedVersion);
+      } else {
+        render();
+        tell("Tarjeta verificada. Pulsa «Escanear esta tarjeta» para "+pending.scans[pending.next].label+".");
+      }
+    }catch(error) {tell(error.message,true);}
+  });
+  tell("Acerca "+scan.label+". Un escaneo aislado no mueve dinero.");
+}
+async function run(action,data={}) {
+  const g=server.game;
+  if (!g) return false;
+  const scans=requiredScans(g,action,data);
+  if(!scans.length)return await commitAction(action,data,g.state_version);
+  pendingAuthorization={
+    action,data:{...data},expectedVersion:g.state_version,
+    scans,next:0,
+  };
+  scanNextAuthorization();
+  return false;
 }
 async function refreshGame(draw=true) {
   try {
@@ -128,7 +287,8 @@ function playerName(g,id) {
   return p ? p.icon+" "+p.name : "Desconocido";
 }
 function current(g) {
-  return g.players.find(p=>p.turn_order===g.turn_order);
+  return g.players.find(p=>p.turn_order===g.turn_order&&p.status==="ACTIVE") ||
+         g.players.find(p=>p.status==="ACTIVE");
 }
 function tagLine(g) {
   return '<span class="pill warn">DEMO · No verificado para la caja física</span>';
@@ -221,7 +381,7 @@ function pendingPanel(g) {
   }
   if(p.kind==="DEBT") {
     return '<div class="action-box"><h2>Deuda exigible</h2>'+
-      '<p>Antes de continuar, paga la obligación, vende edificios o hipoteca títulos.</p>'+
+      '<p>Antes de continuar, paga la obligación, vende edificios o hipoteca títulos. Si no tienes activos suficientes, declara quiebra. El servidor verificará la insolvencia.</p>'+
       debtList(g)+'</div>';
   }
   if(p.kind==="RENT_DICE") {
@@ -243,7 +403,9 @@ function debtList(g) {
     '<div class="player"><div><strong>'+html(playerName(g,d.debtor_id))+'</strong>'+
     '<div class="small muted">Debe a '+html(playerName(g,d.creditor_id))+'</div></div>'+
     '<div><strong>'+money(d.amount)+'</strong><br>'+
-    '<button class="secondary" data-cmd="pay-debt" data-id="'+html(d.id)+'">Pagar</button></div></div>'
+    '<button class="secondary" data-cmd="pay-debt" data-id="'+html(d.id)+'">Pagar</button>'+
+    '<button class="danger" data-cmd="bankruptcy" data-player="'+html(d.debtor_id)+
+    '">Declarar quiebra</button></div></div>'
   ).join("")+'</div>';
 }
 function claims(g) {
@@ -300,13 +462,16 @@ function renderGame() {
   }
   if(g.status==="ABANDONED"||g.status==="FINISHED")return top(g)+
     '<section class="card mint"><h2>'+ (g.status==="FINISHED"?"Partida terminada":"Partida abandonada")+
-    '</h2><p>El histórico conserva los cambios. Ya puedes empezar otra partida.</p>'+
+    '</h2><p>'+(g.status==="FINISHED"?
+      "Ganador: "+html(g.players.find(p=>p.status==="ACTIVE")?.name||"Sin jugador activo")+". ":"")+
+      'El histórico conserva los cambios. Ya puedes empezar otra partida.</p>'+
     players(g)+'<button class="primary full" data-cmd="reset-game">Volver al inicio</button></section>';
   if(g.status==="REGISTERING") {
     const used=new Set(g.players.map(p=>p.icon));
     return top(g)+'<section class="card">'+tagLine(g)+
       '<h2>Registrar participantes</h2><p class="small muted">De 2 a 6 participantes nuevos por partida, '+
-      'cada uno con una ficha distinta. Cada participante recibe $1,500 ficticios al registrarse.</p>'+
+      'cada uno con una ficha distinta. Cada participante recibe $1,500 ficticios al registrarse. '+
+      'Decidan quién comienza con una tirada física y regístrense en ese orden.</p>'+
       (g.require_player_cards?'<p class="pill">Tarjeta NFC obligatoria para cada participante</p>':
          '<p class="pill neutral">Demostración sin tarjetas obligatorias</p>')+
       players(g)+
@@ -459,7 +624,7 @@ function render() {
   else if(server.tab==="properties") page=renderProperties();
   else if(server.tab==="history") page=renderHistory();
   else page=renderGame();
-  app.innerHTML=page;
+  app.innerHTML=authorizationPanel()+page;
   if(server.busy)setBusy(true);
 }
 async function ensureAdmin() {
@@ -558,6 +723,10 @@ document.addEventListener("click",async event=>{
     else if(cmd==="claim")await run("CLAIM_RENT",{claim_id:button.dataset.id,
       player_id:button.dataset.player});
     else if(cmd==="pay-debt")await run("PAY_DEBT",{debt_id:button.dataset.id});
+    else if(cmd==="bankruptcy") {
+      if(window.prompt("La quiebra es irreversible. Escribe QUIEBRA para confirmar:")!=="QUIEBRA")return;
+      await run("BANKRUPTCY",{player_id:button.dataset.player,confirmation:"QUIEBRA"});
+    }
     else if(cmd==="jail-pay")await run("JAIL_PAY");
     else if(cmd==="jail-card")await run("JAIL_CARD");
     else if(cmd==="next-auction")await run("NEXT_BANK_AUCTION");
@@ -595,6 +764,10 @@ document.addEventListener("click",async event=>{
       if(!confirm("¿Confirman AMBAS partes la transferencia de título y dinero?"))return;
       await run("TRADE",{position,buyer_id:buyer,amount,
         seller_accepted:true,buyer_accepted:true});
+    } else if(cmd==="auth-next") {
+      scanNextAuthorization();
+    } else if(cmd==="auth-cancel") {
+      pendingAuthorization=null;stopNfc();render();
     } else if(cmd==="nfc-write") {
       if(!reserved)throw new Error("Reserva una etiqueta antes de escribir");
       if(!window.isSecureContext||typeof NDEFReader!=="function")throw new Error("Web NFC no disponible");

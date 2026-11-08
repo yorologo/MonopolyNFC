@@ -345,25 +345,25 @@ def probe_scenarios(root):
             return g
         return instance,lambda:g,act,key
 
-    # Subasta: puja impagable puede monopolizar la subasta sin salida.
+    # Una oferta irreal no debe ser persistida: primero rechazo,
+    # después puja realizable y liquidación correcta.
     instance,get,act,key=scenario("auction")
     act("ROLL",die_a=1,die_b=2)
     act("CONFIRM_MOVE")
     act("OPEN_AUCTION")
-    bid=act("BID",player_id=get()["players"][0]["id"],amount=999_999_999)
     try:
-        act("CLOSE_AUCTION")
-        code="ACCEPTED"
+        act("BID",player_id=get()["players"][0]["id"],amount=999_999_999)
+        high_code="ACCEPTED"
     except GameError as e:
-        code=e.code
-    try:
-        act("BID",player_id=get()["players"][1]["id"],amount=999_999_999)
-        bid_code="ACCEPTED"
-    except GameError as e:
-        bid_code=e.code
+        high_code=e.code
+    act("BID",player_id=get()["players"][1]["id"],amount=75)
+    act("CLOSE_AUCTION")
     results.append({"probe":"unpayable_auction_bid",
-                    "bid_commit":bid["auctions"][0]["winning_amount"],
-                    "close_error":code,"other_bid_error":bid_code,
+                    "high_bid_result":high_code,
+                    "valid_winning_amount":75,
+                    "owner_second_player":
+                      next(x["owner_id"] for x in get()["properties"] if x["position"]==3)
+                      ==get()["players"][1]["id"],
                     "pending":get()["pending"],"state_version":get()["state_version"]})
 
     # Doble repetido: reclamación de renta debe expirar en próxima tirada.
@@ -445,7 +445,10 @@ def probe_scenarios(root):
     results.append({"probe":"mortgaged_bankruptcy_blocked",
                     "setup":"audit fixture: mortgaged Baltic + 20 cash + tax200",
                     "debt":debt,"bankruptcy_result":resolution,
-                    "pending":get()["pending"],"owner_mortgaged":True,
+                    "pending":get()["pending"],
+                    "property":next((x["owner_id"],x["mortgaged"]) for x in get()["properties"]
+                                    if x["position"]==3),
+                    "bankrupt_player_status":get()["players"][0]["status"],
                     "cash":get()["players"][0]["balance"]})
 
     # Identidad J obligatoria en registro, pero no se exige lectura NFC
@@ -472,18 +475,26 @@ def probe_scenarios(root):
         action("JOIN",name=f"NFC player{j+1}",icon=ICONS[j],nfc_token=card["payload"])
     action("START")
     action("ROLL",die_a=1,die_b=2)
-    action("CONFIRM_MOVE")
+    try:
+        action("CONFIRM_MOVE")
+        move_code="ACCEPTED"
+    except GameError as e:
+        move_code=e.code
+    action("CONFIRM_MOVE",nfc_token=cards[0]["payload"])
     balance_before=g["players"][0]["balance"]
-    action("BUY") # no tag/card argument at payment
+    try:
+        action("BUY")
+        buy_code="ACCEPTED"
+    except GameError as e:
+        buy_code=e.code
+    action("BUY",nfc_token=cards[0]["payload"])
     results.append({"probe":"card_required_game_payment_without_scan",
                     "require_player_cards":g["require_player_cards"],
-                    "action":"BUY (no token, no scan)",
+                    "move_without_card":move_code,"buy_without_card":buy_code,
                     "before_cash":balance_before,
                     "after_cash":g["players"][0]["balance"],
-                    "owner_assigned":g["properties"][1]["owner_id"] is not None
-                                     if g["properties"][1]["position"]==3 else
-                                     next(x["owner_id"] for x in g["properties"]
-                                          if x["position"]==3) is not None})
+                    "owner_assigned":next(x["owner_id"] for x in g["properties"]
+                                           if x["position"]==3)==g["players"][0]["id"]})
 
     # Bancarrota durante turno con doble: el turno del eliminado debe cerrarse.
     instance,get,act,key=scenario("bankruptcy_on_double")
@@ -536,11 +547,16 @@ def probe_scenarios(root):
     finally:db.close()
     act("ROLL",die_a=1,die_b=1)
     act("CONFIRM_MOVE")
-    act("CHOOSE_CARD",card_id="CC-05")  # misma copia física sigue retenida
+    try:
+        act("CHOOSE_CARD",card_id="CC-05")  # copia física aún retenida
+        card_code="ACCEPTED"
+    except GameError as e:
+        card_code=e.code
     results.append({"probe":"same_held_jail_card_drawn_twice",
                     "setup":"fixture moves player back to GO (physical deck unchanged)",
                     "held_before":held_before,
                     "held_after":get()["players"][0]["held_jail_cards"],
+                    "second_card_result":card_code,
                     "same_card_id":"CC-05"})
 
     # Doble renta clásica con grupo hipotecado no incrementa por pérdida

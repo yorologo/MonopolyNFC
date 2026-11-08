@@ -82,15 +82,13 @@ class DebtTests(unittest.TestCase):
         self.assertEqual(self.g["pending"]["kind"],"DEBT")
         self.act("BANKRUPTCY",player_id=self.g["players"][0]["id"],confirmation="QUIEBRA")
         self.assertEqual(self.g["players"][0]["status"],"BANKRUPT")
-        self.assertEqual(self.g["pending"]["kind"],"BANK_AUCTION_QUEUE")
+        # Solo queda un jugador: la partida termina sin subastas innecesarias.
+        self.assertIsNone(self.g["pending"])
         for item in self.g["physical_actions"]:
             self.act("CONFIRM_PHYSICAL",physical_id=item["id"])
-        self.act("NEXT_BANK_AUCTION")
-        self.assertEqual(self.g["pending"]["kind"],"AUCTION")
-        self.act("CLOSE_AUCTION")
-        self.assertIsNone(self.g["pending"])
         self.act("END_TURN")
         self.assertEqual(self.g["status"],"FINISHED")
+        self.assertEqual(self.g["players"][1]["status"],"ACTIVE")
 
     def test_jail_fine_after_insufficient_cash_then_mortgage_unblocks_roll(self):
         self.fixture_cash(10)

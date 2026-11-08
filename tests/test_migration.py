@@ -36,7 +36,7 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(DatabaseError,"Migraciones pendientes"):
             check_database(self.instance)
         result=upgrade_database(self.instance)
-        self.assertEqual(result["schema_version"],3)
+        self.assertEqual(result["schema_version"],4)
         backup=self.instance/result["backup_created"]
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.stat().st_mode & 0o077,0)
@@ -47,7 +47,7 @@ class MigrationTests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE name='games'").fetchone())
         finally:
             previous.close()
-        self.assertEqual(check_database(self.instance)["schema_version"],3)
+        self.assertEqual(check_database(self.instance)["schema_version"],4)
         self.assertNotIn("backup_created",upgrade_database(self.instance))
         current=sqlite3.connect(self.instance/"monopoly.sqlite3")
         try:
@@ -90,7 +90,7 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(DatabaseError,"Migraciones pendientes"):
             check_database(self.instance)
         result=upgrade_database(self.instance)
-        self.assertEqual(result["schema_version"],3)
+        self.assertEqual(result["schema_version"],4)
         backup=sqlite3.connect(self.instance / result["backup_created"])
         try:
             self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0],2)
@@ -103,6 +103,34 @@ class MigrationTests(unittest.TestCase):
         cards=list_player_cards(self.instance)
         self.assertEqual(cards[0]["card_id"],"card-legacy")
         self.assertTrue(cards[0]["available"])
+
+    def test_v3_card_held_without_identity_blocks_upgrade_safely(self):
+        from monopoly_nfc.engine import create_game,execute
+        # El fixture monta primero una partida válida y reproduce el problema
+        # histórico de v3: contador de cartas sin identidad física.
+        upgrade_database(self.instance)
+        g=create_game("DEMO_US_CLASSIC","v3-held-game-00000001",self.instance)
+        g=execute(g["id"],"JOIN",{"name":"Uno","icon":"🚗"},
+                  "v3-held-join-0000001",g["state_version"],self.instance)
+        db=self.instance/"monopoly.sqlite3"
+        conn=sqlite3.connect(db)
+        try:
+            conn.execute("UPDATE game_players SET held_jail_cards=1 WHERE game_id=?",(g["id"],))
+            conn.execute("DROP TABLE game_held_jail_cards")
+            conn.execute("DELETE FROM schema_migrations WHERE version=4")
+            conn.execute("PRAGMA user_version=3")
+            conn.commit()
+        finally:conn.close()
+        with self.assertRaisesRegex(DatabaseError,"Migración falló"):
+            upgrade_database(self.instance)
+        conn=sqlite3.connect(db)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],3)
+            self.assertEqual(conn.execute("SELECT held_jail_cards FROM game_players").fetchone()[0],1)
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='game_held_jail_cards'").fetchone())
+        finally:conn.close()
+        self.assertTrue(list(self.instance.glob("backup-*.sqlite3")))
 
     def test_tampered_legacy_checksum_never_migrates(self):
         path=self.instance/"monopoly.sqlite3"
