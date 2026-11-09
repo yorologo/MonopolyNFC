@@ -295,6 +295,7 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         WHERE game_id=? AND status='PENDING' ORDER BY rowid""", (g["id"],))]
     history = [{
         "ordinal": row["ordinal"], "kind": row["kind"],
+        "actor_id": row["actor_id"],
         "detail": json.loads(row["payload_json"]), "created_at": row["created_at"],
     } for row in conn.execute("""SELECT * FROM game_events WHERE game_id=?
         ORDER BY ordinal DESC LIMIT 40""", (g["id"],))]

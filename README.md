@@ -120,8 +120,12 @@ en la siguiente, sin arrastrar saldos, títulos o nombres.
   liquidación afecta varias propiedades, se verifican todas las etiquetas P
   vinculadas; en pagos de deudas entre jugadores se comprueban las tarjetas
   tanto del deudor como del acreedor. El lector
-  solicita cada tarjeta por separado, con confirmación final tras validación
-  atómica. El acto de acercar una tarjeta **nunca** mueve dinero por sí solo.
+  solicita J/J/P por orden en **una sesión NFC continua**: después
+  de la primera lectura no es necesario pulsar de nuevo para la
+  siguiente. Una etiqueta equivocada no cancela la operación; puedes
+  acercar la correcta al mismo lector. Cambiar de sección descarta las
+  autorizaciones parciales. El commit sigue siendo atómico y escanear
+  una tarjeta **nunca** mueve dinero por sí solo.
 - **Sin NFC**: sigue disponible una DEMO para probar la banca aun sin etiquetas.
 - No se guarda ningún registro de personas persistente entre partidas.
 
@@ -173,8 +177,17 @@ antes de iniciar una partida o durante el registro (`REGISTERING`).
 La reserva es persistente, la escritura se confirma por relectura y
 la preparación de nuevas etiquetas se bloquea en una partida `ACTIVE` o
 `PAUSED`. **Seleccionar y escanear una tarjeta existente sí es
-posible al registrar participantes de una partida nueva.** Ver
-[guía de prueba NFC](docs/nfc-smoke-test.md).
+posible al registrar participantes de una partida nueva.**
+
+**Consulta rápida en la mesa (0.9.0):** en **Partida**, **Títulos** o
+**Más**, pulsa **Consultar NFC**. Una tarjeta **J** muestra el saldo y
+títulos del participante asignado; toca un título de la lista para ver
+su ficha. Una etiqueta **P** abre directamente el título, propietario,
+hipoteca y construcciones. Es una **consulta de solo lectura**:
+no autoriza pagos ni traspasos. Las tarjetas no registradas o ajenas
+a la partida se rechazan y se puede reintentar sin reactivar el lector.
+El historial ahora presenta nombres legibles y conserva detalles
+técnicos bajo un desplegable. Ver [guía de prueba NFC](docs/nfc-smoke-test.md).
 
 ## Bancarrota, subastas de piezas y negociaciones (DEMO)
 

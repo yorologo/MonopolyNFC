@@ -20,6 +20,7 @@ const choice = (options, selected) => options.map(([value,label]) =>
 const server = {
   csrf:null, admin:false, adminConfigured:false, game:null,
   editions:[], playerCards:[], propertyCatalog:[], tab:"game", busy:false,
+  connected:false,
 };
 let reserved = null;
 try { reserved=JSON.parse(sessionStorage.getItem("monopolynfc.nfc.pending")||"null"); }
@@ -38,6 +39,8 @@ function applyTheme() {
 applyTheme();
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",applyTheme);
 let readerSession = null;
+let focusedPropertyPosition = null;
+let focusedPlayerId = null;
 
 function tell(message, error=false) {
   notice.textContent = message;
@@ -46,6 +49,10 @@ function tell(message, error=false) {
 function clearNotice() {
   notice.className = "notice hidden";
   notice.textContent = "";
+}
+function setConnected(value) {
+  server.connected=value;
+  $("#connection").classList.toggle("online",value);
 }
 async function api(url, { method="GET", body=null, key=null }={}) {
   const headers = { Accept:"application/json" };
@@ -60,7 +67,9 @@ async function api(url, { method="GET", body=null, key=null }={}) {
       method, credentials:"same-origin", cache:"no-store",
       headers, body: body === null ? null : JSON.stringify(body),
     });
+    setConnected(true);
   } catch {
+    setConnected(false);
     throw new Error("No hay comunicación con la banca local. Consulta el último estado antes de reintentar.");
   }
   let result;
@@ -252,43 +261,52 @@ function authorizationPanel() {
   const pending=pendingAuthorization;
   if(!pending || pending.next>=pending.scans.length)return "";
   const scan=pending.scans[pending.next];
-  return '<section class="card warn"><h2>Autorizar '+html(pending.action)+'</h2>'+
-    '<p>Presenta <strong>'+html(scan.label)+'</strong>. '+
-    (pending.next+1)+' de '+pending.scans.length+' lecturas NFC.</p>'+
-    '<p class="small muted">Ninguna operación se confirma hasta completar todas las lecturas y verificar el estado de la partida.</p>'+
-    '<div class="button-row"><button class="primary" data-cmd="auth-next">Escanear esta tarjeta</button>'+
+  return '<section class="card warn" aria-label="Autorización NFC pendiente">'+
+    '<h2>Autorizar '+html(pending.action)+'</h2>'+
+    '<p><strong>Paso '+(pending.next+1)+' de '+pending.scans.length+': '+
+    html(scan.label)+'</strong></p>'+
+    '<p>Acerca esa tarjeta al teléfono. Después, acerca la siguiente cuando aparezca. '+
+    'El lector permanece activo durante toda la autorización.</p>'+
+    '<p class="small muted">No se moverá dinero hasta verificar todas las tarjetas. '+
+    'Si se detiene la lectura o acercas otra etiqueta, conserva esta operación y reintenta.</p>'+
+    '<div class="button-row"><button class="secondary" data-cmd="auth-next">'+
+    (readerSession?'Reiniciar lector NFC':'Reanudar lectura NFC')+'</button>'+
     '<button class="secondary" data-cmd="auth-cancel">Cancelar operación</button></div></section>';
 }
 function scanNextAuthorization() {
   const pending=pendingAuthorization;
   if(!pending || pending.next>=pending.scans.length)return;
-  const scan=pending.scans[pending.next];
   useNfc(async text=>{
-    try{
-      // Primero comprobamos el tipo y la asociación de la tarjeta leída;
-      // el servidor vuelve a comprobarla dentro del commit atómico.
+    const scan=pending.scans[pending.next];
+    if(pendingAuthorization!==pending || !scan)return;
+    try {
+      // Resolución del servidor por cada lectura y autorización definitiva
+      // dentro de la transacción: escanear no significa aceptar un pago.
       const result=await api("/api/v1/nfc/resolve",{
         method:"POST",body:{payload:text},
       });
-      if(result.kind!==scan.kind || result.tag_id!==scan.tagId) {
-        throw new Error("Etiqueta incorrecta: se esperaba "+scan.label+".");
-      }
       if(pendingAuthorization!==pending)return;
+      if(result.kind!==scan.kind || result.tag_id!==scan.tagId)
+        throw new Error("Etiqueta incorrecta. Se espera "+scan.label+
+          ". Acércala sin volver a iniciar el lector.");
       if(scan.index!==null && scan.index!==undefined) {
         const bag=pending.data[scan.field]||{};
         pending.data[scan.field]={...bag,[scan.index]:text};
       } else pending.data[scan.field]=text;
       pending.next++;
       if(pending.next===pending.scans.length) {
+        stopNfc();
         pendingAuthorization=null;
         await commitAction(pending.action,pending.data,pending.expectedVersion);
       } else {
         render();
-        tell("Tarjeta verificada. Pulsa «Escanear esta tarjeta» para "+pending.scans[pending.next].label+".");
+        tell("Verificada. Acerca ahora "+pending.scans[pending.next].label+
+          " sin volver a pulsar ningún botón.");
       }
-    }catch(error) {tell(error.message,true);}
-  });
-  tell("Acerca "+scan.label+". Un escaneo aislado no mueve dinero.");
+    } catch(error) {tell(error.message,true);}
+  },{continuous:true});
+  tell("Acerca "+pending.scans[pending.next].label+
+    ". El escáner seguirá activo para todas las tarjetas de esta operación.");
 }
 async function run(action,data={}) {
   const g=server.game;
@@ -596,7 +614,21 @@ function renderGame() {
       '<button class="danger" data-cmd="abandon">Cancelar preparación</button></div></section>';
   }
   const me=current(g);
-  return top(g)+'<section class="card mint">'+
+  const inspected=g.players.find(p=>p.id===focusedPlayerId);
+  const inspectedTitles=inspected?
+    g.properties.filter(p=>p.owner_id===inspected.id):[];
+  const owned=inspectedTitles.length;
+  return top(g)+
+    (inspected?'<section class="card mint"><h2>💳 Tarjeta J reconocida</h2>'+
+      '<p><strong>'+html(inspected.icon+' '+inspected.name)+'</strong> · '+
+      money(inspected.balance)+' · '+owned+' título(s)</p>'+
+      '<p class="muted small">Consulta NFC: no se han efectuado pagos ni transferencias.</p>'+
+      (owned?'<div class="list">'+inspectedTitles.map(title=>
+        '<button class="secondary" data-cmd="show-property" data-pos="'+
+        title.position+'">'+html(title.name)+' · casilla '+title.position+'</button>'
+      ).join("")+'</div>':"")+
+      '<button class="secondary" data-cmd="clear-nfc-focus">Cerrar consulta</button></section>':"")+
+    '<section class="card mint">'+
     '<div class="section-heading"><h2>Turno actual</h2>'+tagLine(g)+'</div>'+
     '<div class="row"><div class="player-icon">'+html(me?.icon)+'</div>'+
     '<div><strong>'+html(me?.name||"Sin jugador activo")+'</strong>'+
@@ -618,6 +650,8 @@ function renderGame() {
     '<span class="pill neutral">'+g.players.length+'/6</span></div>'+players(g)+
     miniBoard(g)+'</section>'+
     '<div class="button-row">'+
+    '<button class="secondary full" data-cmd="nfc-inspect">📱 Consultar jugador J o título P con NFC</button>'+
+    '</div><div class="button-row">'+
     (g.status==="PAUSED"?"":'<button class="secondary" data-cmd="pause">Pausar partida</button>')+
     '<button class="secondary" data-cmd="properties-tab">Gestionar títulos</button></div>';
 }
@@ -626,7 +660,9 @@ function renderProperties() {
   if(!g)return '<section class="card">Crea una partida para consultar títulos.</section>';
   const groups={STREET:"CALLE",RAILROAD:"ESTACIÓN",UTILITY:"SERVICIO"};
   const blocked = g.status!=="ACTIVE";
-  const props=g.properties.map(p=>{
+  const focused=Number.isInteger(focusedPropertyPosition)?
+    g.properties.find(p=>p.position===focusedPropertyPosition):null;
+  const props=(focused?[focused]:g.properties).map(p=>{
     const owner=playerName(g,p.owner_id);
     const col=colors[p.group]||"#688299";
     const owned=p.owner_id!==null;
@@ -653,6 +689,14 @@ function renderProperties() {
   }).join("");
   return '<div class="eyebrow">Banca virtual · 28 títulos</div><h1>Propiedades</h1>'+
     '<p class="muted">Las operaciones se calculan en el servidor, conservando el inventario de 32 casas y 12 hoteles.</p>'+
+    '<button class="secondary full" data-cmd="nfc-inspect">📱 Acercar etiqueta P para localizar su título</button>'+
+    (focused?'<section class="card mint"><h2>🏠 Ficha del título: '+
+      html(focused.name)+'</h2><p>Casilla '+focused.position+' · Titular: '+
+      html(playerName(g,focused.owner_id))+' · '+(focused.mortgaged?'Hipotecada':
+      focused.level===5?'Hotel':focused.level+' casas')+'</p>'+
+      '<p class="muted small">La consulta NFC no modifica dinero ni títulos. '+
+      'Selecciona una acción de la ficha para operar.</p>'+
+      '<button class="secondary full" data-cmd="clear-nfc-focus">Ver los 28 títulos</button></section>':"")+
     pendingPhysical(g)+
     (g.debts.length?'<div class="card warn"><h2>Deudas pendientes</h2>'+debtList(g)+'</div>':"")+
     (g.held_cards?.length?'<section class="card"><h2>Cartas de cárcel retenidas</h2>'+
@@ -666,14 +710,69 @@ function renderProperties() {
         '</div></div>').join("")+'</div></section>':"")+
     '<section class="card"><h2>Catálogo de la partida</h2><div class="list">'+props+'</div></section>';
 }
+const historyNames={
+  GAME_CREATED:"Partida creada",GAME_STARTED:"Partida iniciada",
+  GAME_PAUSE:"Partida pausada",GAME_RESUME:"Partida reanudada",
+  GAME_FINISHED:"Partida terminada",TURN_STARTED:"Nuevo turno",
+  EXTRA_ROLL_STARTED:"Tirada extra",INITIAL_FUNDS:"Saldo inicial",
+  DICE_ROLLED:"Dados registrados",MOVEMENT_STARTED:"Movimiento iniciado",
+  PHYSICAL_MOVE_CONFIRMED:"Ficha desplazada",LANDING:"Llegada a casilla",
+  GO_CREDIT:"Cobro por SALIDA",PROPERTY_PURCHASED:"Propiedad comprada",
+  AUCTION_OPENED:"Subasta abierta",AUCTION_BID:"Oferta de subasta",
+  AUCTION_SETTLED:"Subasta adjudicada",AUCTION_NO_BIDS:"Subasta sin ofertas",
+  AUCTION_BID_REVISED:"Oferta líder revisada",
+  AUCTION_BID_INVALIDATED:"Oferta invalidada",
+  BUILDING_SHORTAGE_STARTED:"Escasez de edificios",
+  BUILDING_SHORTAGE_AUCTION:"Subasta de edificios",
+  BUILDING_REQUESTED:"Edificio solicitado",
+  BUILDING_REQUEST_WITHDRAWN:"Solicitud retirada",
+  BUILDING_AUCTION_SETTLED:"Edificio adjudicado",
+  BUY_BUILDING:"Edificio comprado",SELL_BUILDING:"Edificio vendido",
+  GROUP_LIQUIDATED:"Construcciones liquidadas",
+  PROPERTY_TRADED:"Propiedad negociada",
+  MORTGAGE_CREATED:"Propiedad hipotecada",
+  MORTGAGE_LIFTED:"Hipoteca levantada",
+  RENT_CLAIMABLE:"Renta pendiente",RENT_CLAIMED:"Renta cobrada",
+  RENT_EXPIRED:"Renta vencida",
+  DEBT_CREATED:"Deuda registrada",DEBT_PAID:"Deuda pagada",
+  BANKRUPTCY:"Bancarrota",BANKRUPTCY_UNPAID:"Deuda impagada",
+  CARD_DRAWN:"Carta robada",JAIL_CARD_TRADED:"Carta de cárcel negociada",
+  JAIL_CARD_RETURNED:"Carta de cárcel devuelta",
+  JAILED:"Jugador encarcelado",JAILED_RELEASED:"Salida de cárcel",
+  NFC_CARD_PRESENTED:"Tarjeta J verificada",
+  NFC_PROPERTY_PRESENTED:"Etiqueta P verificada",
+  PHYSICAL_CONFIRMED:"Material físico confirmado",
+};
+function historySummary(g,event) {
+  const d=event.detail||{};
+  const parts=[];
+  if(event.actor_id)parts.push(playerName(g,event.actor_id));
+  if(Number.isInteger(d.position)){
+    const space=g.board.find(p=>p.position===d.position);
+    parts.push(space?.name||"Casilla "+d.position);
+  }
+  if(Number.isInteger(d.amount))parts.push(money(d.amount));
+  else if(Number.isInteger(d.price))parts.push(money(d.price));
+  else if(Number.isInteger(d.refund))parts.push("Reembolso "+money(d.refund));
+  if(Array.isArray(d.dice))parts.push("Dados "+d.dice.join(" + "));
+  if(typeof d.card_id==="string")parts.push("Carta "+d.card_id);
+  if(Number.isInteger(d.level))parts.push(d.level===5?"Hotel":"Nivel "+d.level);
+  if(typeof d.to==="string")parts.push("Destinatario: "+playerName(g,d.to));
+  return parts.join(" · ")||"Movimiento registrado en la partida";
+}
 function renderHistory() {
   const g=server.game;
   if(!g)return '<div class="card">Todavía no hay una partida.</div>';
-  return '<div class="eyebrow">Auditoría local</div><h1>Historial</h1>'+
-    '<p class="muted">Eventos persistidos en SQLite. No se eliminan pagos ya confirmados.</p>'+
+  return '<div class="eyebrow">Resumen de movimientos</div><h1>Historial</h1>'+
+    '<p class="muted">Compras, cobros y autorizaciones ordenados del más reciente al más antiguo. '+
+    'Los datos técnicos siguen disponibles y el libro mayor permanece en SQLite.</p>'+
     '<div class="card"><div class="list">'+g.history.map(e=>
-      '<div class="history-item"><strong>#'+html(e.ordinal)+' · '+html(e.kind)+'</strong>'+
-      '<span>'+html(JSON.stringify(e.detail))+'</span></div>').join("")+'</div></div>';
+      '<div class="history-item"><strong>#'+html(e.ordinal)+' · '+
+      html(historyNames[e.kind]||e.kind)+'</strong>'+
+      '<span>'+html(historySummary(g,e))+'</span>'+
+      '<details><summary>Ver datos técnicos</summary><pre class="history-json">'+
+      html(JSON.stringify({kind:e.kind,actor_id:e.actor_id,detail:e.detail},null,2))+
+      '</pre></details></div>').join("")+'</div></div>';
 }
 const nfcTypeNames = {STREET:"Calle",RAILROAD:"Estación",UTILITY:"Servicio"};
 const nfcGroupNames = {
@@ -742,9 +841,45 @@ function renderNfcRegistration() {
       '<button class="secondary full" data-cmd="nfc-verify"'+
       (nfcWriteController||!canPrepare?' disabled':'')+
       '>Reintentar lectura de verificación</button></div>':"")+
-    '<div class="button-row"><button class="secondary" data-cmd="nfc-inspect">Consultar tarjeta o título</button></div>'+
+    '<div class="button-row"><button class="secondary" data-cmd="nfc-inspect">Consultar jugador o título acercando su NFC</button></div>'+
     '<a href="/diagnostics/nfc">Abrir diagnóstico NFC de la Fase 0</a>'+
     '<p class="form-note">No se sobrescriben etiquetas con datos. Necesitas Chrome Android, NFC activado y HTTPS o localhost.</p></section>';
+}
+
+function inspectNfc() {
+  useNfc(async payload=>{
+    try {
+      const result=await api("/api/v1/nfc/resolve",{
+        method:"POST",body:{payload},
+      });
+      const g=server.game;
+      if(result.kind==="PROPERTY") {
+        if(!g || result.edition_id!==g.profile.id ||
+           !g.properties.some(p=>p.position===result.position)) {
+          throw new Error("La etiqueta P está activa, pero no corresponde a los títulos de esta partida.");
+        }
+        focusedPropertyPosition=result.position;
+        focusedPlayerId=null;
+        stopNfc();
+        server.tab="properties";
+        render();
+        const prop=g.properties.find(p=>p.position===result.position);
+        tell("Etiqueta P verificada: "+prop.name+". Solo consulta; no se ha movido dinero.");
+      } else if(result.kind==="PLAYER") {
+        const player=g?.players.find(p=>p.card_id===result.tag_id);
+        if(!player) {
+          throw new Error("Tarjeta J registrada, pero sin jugador asignado en esta partida.");
+        }
+        focusedPlayerId=player.id;
+        focusedPropertyPosition=null;
+        stopNfc();
+        server.tab="game";
+        render();
+        tell("Tarjeta J verificada: "+player.name+". Solo consulta; no se ha movido dinero.");
+      } else throw new Error("Etiqueta NFC de tipo desconocido.");
+    } catch(error) {tell(error.message,true);}
+  },{continuous:true});
+  tell("Acerca una tarjeta J o etiqueta P. Si te equivocas, el lector seguirá activo.");
 }
 
 function renderSettings() {
@@ -785,7 +920,7 @@ function renderSettings() {
 function render() {
   const g=server.game;
   const status=$("#connection");
-  status.classList.toggle("online",!!server.csrf);
+  status.classList.toggle("online",server.connected);
   $("#phase").textContent=g ? (g.mode+" · "+g.status) : "Banca local · DEMO";
   nav.classList.remove("hidden");
   for (const b of nav.querySelectorAll("[data-tab]")) {
@@ -821,7 +956,7 @@ function stopNfc() {
     readerSession=null;
   }
 }
-function useNfc(onText) {
+function useNfc(onText,{continuous=false}={}) {
   if(!window.isSecureContext||typeof NDEFReader!=="function") {
     tell("Web NFC no está disponible en este navegador u origen.",true);
     return;
@@ -830,26 +965,36 @@ function useNfc(onText) {
   const controller=new AbortController();
   readerSession=controller;
   const reader=new NDEFReader();
-  reader.addEventListener("reading",(event)=>{
-    if(readerSession!==controller)return;
+  let processing=false;
+  reader.addEventListener("reading",async event=>{
+    if(readerSession!==controller || processing)return;
     for(const record of event.message.records) {
       if(record.recordType!=="text")continue;
       let text;
       try { text=new TextDecoder(record.encoding||"utf-8",{fatal:true}).decode(record.data); }
       catch {tell("No se pudo leer el texto de esta etiqueta.",true);return;}
-      stopNfc();
-      onText(text);
+      processing=true;
+      if(!continuous)stopNfc();
+      try {await onText(text);}
+      catch(error) {tell(error.message,true);}
+      finally {processing=false;}
       return;
     }
     tell("Acerca una etiqueta con un registro de texto NDEF.",true);
   });
-  reader.addEventListener("readingerror",()=>tell("Error físico de lectura NFC; conserva la operación pendiente.",true));
+  reader.addEventListener("readingerror",()=>{
+    if(readerSession===controller)
+      tell("Error físico de lectura. El escáner sigue activo; reintenta con la etiqueta.",true);
+  });
   reader.scan({signal:controller.signal}).then(()=>{
-    if(readerSession===controller)tell("Lector NFC activo: acerca la etiqueta.");
+    if(readerSession===controller)
+      tell("Lector NFC activo: acerca la etiqueta indicada.");
   }).catch(e=>{
     if(readerSession===controller) {
       stopNfc();
-      tell("No se pudo activar NFC: "+e.name,true);
+      tell("No se pudo activar NFC: "+e.name+
+        ". Pulsa «Reanudar lectura NFC» para reintentar.",true);
+      render();
     }
   });
 }
@@ -939,10 +1084,20 @@ document.addEventListener("visibilitychange",()=>{
 });
 document.addEventListener("click",async event=>{
   const tab=event.target.closest("[data-tab]");
-  if(tab){stopNfc();server.tab=tab.dataset.tab;render();return;}
+  if(tab){
+    stopNfc();
+    // Cambiar de sección cancela las credenciales parciales; nunca
+    // arrastrar una autorización J/P a una operación diferente.
+    pendingAuthorization=null;
+    server.tab=tab.dataset.tab;render();return;
+  }
   const button=event.target.closest("[data-cmd]");
   if(!button||server.busy)return;
   const cmd=button.dataset.cmd;
+  if(pendingAuthorization && !["auth-next","auth-cancel"].includes(cmd)) {
+    tell("Termina la lectura NFC o cancela la autorización antes de otra operación.",true);
+    return;
+  }
   try {
     if(cmd==="new-game"||cmd==="new-game-nfc") {
       const id=server.editions.find(x=>x.mode==="DEMO")?.id;
@@ -953,6 +1108,17 @@ document.addEventListener("click",async event=>{
     } else if(cmd==="reset-game"){await refreshGame();server.tab="game";render();}
     else if(cmd==="settings"){server.tab="settings";render();}
     else if(cmd==="properties-tab"){server.tab="properties";render();}
+    else if(cmd==="clear-nfc-focus"){
+      focusedPlayerId=null;focusedPropertyPosition=null;render();
+    }
+    else if(cmd==="show-property"){
+      const pos=Number(button.dataset.pos);
+      if(!server.game?.properties.some(p=>p.position===pos))
+        throw new Error("El título ya no está disponible.");
+      focusedPropertyPosition=pos;
+      focusedPlayerId=null;
+      server.tab="properties";render();
+    }
     else if(cmd==="start-game")await run("START");
     else if(cmd==="confirm-move")await run("CONFIRM_MOVE");
     else if(cmd==="end-turn")await run("END_TURN");
@@ -986,10 +1152,11 @@ document.addEventListener("click",async event=>{
             throw new Error("Esta tarjeta ya está asignada a otro participante en la partida.");
           }
           scannedPlayerToken=text;
+          stopNfc();
           tell("Tarjeta asignable al próximo participante. El saldo y las propiedades pertenecerán a esta partida, no a la tarjeta.");
           render();
         }catch(error){tell(error.message,true);}
-      });
+      },{continuous:true});
     }
     else if(cmd==="claim")await run("CLAIM_RENT",{claim_id:button.dataset.id,
       player_id:button.dataset.player});
@@ -1096,13 +1263,7 @@ document.addEventListener("click",async event=>{
     } else if(cmd==="close-nfc-dialog") {
       $("#nfc-result-modal")?.close();
     } else if(cmd==="nfc-inspect") {
-      useNfc(async text=>{
-        try {
-          const result=await api("/api/v1/nfc/resolve",{method:"POST",body:{payload:text}});
-          tell("Etiqueta "+result.kind+" registrada"+
-            (result.position!==undefined?" · Casilla "+result.position:""));
-        }catch(error){tell(error.message,true);}
-      });
+      inspectNfc();
     } else if(cmd==="backup") {
       if(!await ensureAdmin())return;
       await mutate("/api/v1/admin/backup",{},result=>{
@@ -1127,6 +1288,10 @@ document.addEventListener("submit",async event=>{
   const form=event.target;
   event.preventDefault();
   if(server.busy)return;
+  if(pendingAuthorization) {
+    tell("Termina o cancela la autorización NFC pendiente.",true);
+    return;
+  }
   const data=new FormData(form);
   if(form.id==="join-form") {
     if(server.game.require_player_cards&&!scannedPlayerToken) {

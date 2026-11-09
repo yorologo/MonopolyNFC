@@ -35,6 +35,11 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
   asigna temporalmente a un participante y ficha en cada partida. El modo NFC
   exige una J única por participante, lecturas contextuales para operaciones
   económicas y las P cuando estén vinculadas. La DEMO sin tarjetas se conserva.
+  En 0.9.0 la autorización J/J/P recorre todas las tarjetas en una sola
+  sesión NFC y admite reintentos sin cancelar la operación. Una consulta
+  J muestra saldo y títulos; P abre la ficha de la casilla, sin transferir.
+  El historial es legible y mantiene JSON técnico bajo un desplegable.
+  El indicador de conexión solo muestra ONLINE después de respuestas HTTP.
 - SQLite con FK, WAL, 4 migraciones comprobadas, inventario por ejemplar de
   cartas de cárcel retenidas, libro mayor de dos
   asientos, clave causal, versionado optimista, idempotencia, API y
@@ -137,7 +142,7 @@ aplican las verificaciones contextuales de tarjetas J y etiquetas P.
 La referencia detallada está en
 [correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
 
-## Matriz de regresión y políticas de edición (0.8.1)
+## Matriz de regresión y políticas de edición (0.9.0)
 
 Las obligaciones de cartas a múltiples jugadores se procesan de forma
 secuencial y auditable, sin crear deudas a varios acreedores simultáneamente.

@@ -1,6 +1,6 @@
 # Matriz de conformidad DEMO y cierre de causas reincidentes
 
-**Versión de software:** 0.8.1 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Versión de software:** 0.9.0 · **Rama:** develop · **Fecha:** 2026-11-08.
 **Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
 constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
 
@@ -50,6 +50,12 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Persistencia | Copia de seguridad y reinicio de servicio | `tests/browser_e2e.py` | Estado SQLite recuperado, sin excepciones JS |
 | Aceptación | 2, 4 y 6 participantes a ganador | `tests/test_complete_games.py` | FINISHED, un vencedor, libro mayor e inventario correctos |
 | UI/NFC | Compra con J+P, intercambio J+J+P y subasta | `tests/browser_e2e.py` | Autorización contextual y saldo correcto |
+| UI/NFC | Autorizar J/J/P en sesión continua | `tests/browser_e2e.py` | Una activación de lector; las otras tarjetas se leen consecutivamente y se confirma solo al final |
+| UI/NFC | Etiqueta errónea en autorización | `tests/browser_e2e.py` | Rechazo sin cargo; lector continúa esperando tarjeta correcta |
+| UI/NFC | Consultar directamente J o P | `tests/browser_e2e.py` | J consulta saldo y títulos; P abre la ficha; NFC desconocida falla sin navegar |
+| UI/NFC | Alta con lectura J incorrecta | `tests/browser_e2e.py` | P errónea seguida de J correcta en una sesión |
+| UX | Historial entendible | `tests/browser_e2e.py` | Etiquetas en español, actor y cantidad; JSON técnico plegado |
+| UX | Indicador conectado | `tests/browser_e2e.py` | Falla a desconectado tras error de red, sin falso online por CSRF anterior |
 | UI/NFC | Precio mínimo e incremento del perfil | `tests/browser_e2e.py` | Inicio $1 y siguiente oferta $81 tras puja de $80, sin mínimo oculto del edificio |
 | UI/NFC | Varias unidades y rescate de deuda | `tests/browser_e2e.py` | Dos subastas consecutivas y venta J+J+P seguida de pago correcto |
 | UI/NFC | Carta única negociada e impuesto configurable | `tests/browser_e2e.py` | Doble lectura J y elección verificada en backend |

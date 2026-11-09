@@ -287,6 +287,15 @@ def run():
             cdp.click('[data-tab=history]')
             eventually(lambda:cdp.eval('document.querySelectorAll(".history-item").length>=7'),
                        "auditoría visible")
+            assert cdp.eval('document.body.innerText.includes("Propiedad comprada")')
+            assert cdp.eval('document.body.innerText.includes("Jugador Alfa")')
+            assert not cdp.eval('document.querySelector(".history-item details").open')
+            cdp.eval('document.querySelector(".history-item summary").click()')
+            assert cdp.eval('document.querySelector(".history-item details").open')
+            assert cdp.eval('document.querySelector(".history-item .history-json").innerText.includes("kind")')
+            assert cdp.eval('document.querySelector(".history-item summary").getBoundingClientRect().height>=24')
+            assert cdp.eval('document.body.scrollWidth<=window.innerWidth+3')
+            print("HISTORY_PLAIN_LANGUAGE_WITH_TECHNICAL_DETAILS=PASS")
             cdp.click('[data-tab=settings]')
             eventually(lambda:cdp.eval('Boolean(document.querySelector("#theme-select"))'),
                        "panel configuración")
@@ -366,24 +375,45 @@ def run():
 
             # Simulación de eventos de escaneo NDEF; no sustituye leer
             # etiquetas físicas en Chrome Android.
-            fake_reader = """window.NDEFReader=class {
+            fake_reader = """window.__testNfcScanCalls=0;
+            window.__activeTestNfc=null;
+            window.__emitNfc=(text)=>{
+              const entry=window.__activeTestNfc;
+              if(!entry || entry.signal.aborted || !entry.reader.listeners.reading)
+                return false;
+              entry.reader.listeners.reading({message:{records:[{
+                recordType:'text',encoding:'utf-8',
+                data:new TextEncoder().encode(text)
+              }]}});
+              return true;
+            };
+            window.NDEFReader=class {
               constructor(){this.listeners={};}
               addEventListener(kind,callback){this.listeners[kind]=callback;}
               async scan(options){
+                window.__activeTestNfc={reader:this,signal:options.signal};
+                window.__testNfcScanCalls++;
                 setTimeout(()=>{
-                  if (!options.signal.aborted && this.listeners.reading) {
-                    this.listeners.reading({message:{records:[{
-                      recordType:'text',encoding:'utf-8',
-                      data:new TextEncoder().encode(window.__testCardText)
-                    }]}});
-                  }
+                  if(window.__activeTestNfc?.reader===this)
+                    window.__emitNfc(window.__testCardText);
                 },80);
               }
             };"""
             cdp.eval(fake_reader)
             for i,(label,icon) in enumerate((("Nueva persona 1","🚢"),("Nueva persona 2","🐕"))):
-                cdp.eval("window.__testCardText="+json.dumps(physical_cards[i]["payload"]))
-                cdp.click('[data-cmd=scan-player]')
+                if i==0:
+                    cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+                    before=cdp.eval("window.__testNfcScanCalls")
+                    cdp.click('[data-cmd=scan-player]')
+                    eventually(lambda:cdp.eval(
+                        'document.querySelector("#notice").innerText.includes("no es de jugador")'),
+                        "lectura P durante alta de jugador rechazada")
+                    assert cdp.eval("window.__testNfcScanCalls")==before+1
+                    cdp.eval("window.__testCardText="+json.dumps(physical_cards[i]["payload"]))
+                    assert cdp.eval("window.__emitNfc(window.__testCardText)")
+                else:
+                    cdp.eval("window.__testCardText="+json.dumps(physical_cards[i]["payload"]))
+                    cdp.click('[data-cmd=scan-player]')
                 eventually(lambda:cdp.eval(
                     'document.body.innerText.includes("Tarjeta NFC leída para el participante actual")'),
                     "lectura NFC simulada "+str(i+1))
@@ -426,7 +456,7 @@ def run():
             pre_purchase=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
             assert pre_purchase["players"][0]["balance"]==1500
             cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
-            cdp.click("[data-cmd=auth-next]")
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=physical]"))'),
                        "compra confirmada con J y P")
             after_purchase=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
@@ -449,24 +479,82 @@ def run():
                 return "ABANDONAR";
               }""")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            scans_before=cdp.eval("window.__testNfcScanCalls")
             cdp.click('[data-cmd=trade][data-pos="3"]')
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "validación de la tarjeta compradora")
+            # La etiqueta equivocada no debe cancelar la escucha ni cobrar.
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
+            eventually(lambda:cdp.eval(
+                'document.querySelector("#notice").innerText.includes("Etiqueta incorrecta")'),
+                "etiqueta J equivocada: sigue esperando la correcta")
+            assert cdp.eval("window.__testNfcScanCalls")==scans_before+1
+            assert requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]["pending"] is None
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
-            cdp.click("[data-cmd=auth-next]")
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Etiqueta del título:")'),
                 "validación de etiqueta P del trato")
             cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
-            cdp.click("[data-cmd=auth-next]")
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'Boolean(document.querySelector("[data-cmd=physical]"))'),
                 "venta autorizada con J vendedor J comprador y P")
+            assert cdp.eval("window.__testNfcScanCalls")==scans_before+1
             transfer=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
             assert [p["balance"] for p in transfer["players"]]==[1540,1400],transfer["players"]
             assert next(p for p in transfer["properties"] if p["position"]==3)["owner_id"]==new_game["players"][1]["id"]
             print("NFC_TWO_PLAYERS_PLUS_PROPERTY_TRADE=PASS")
+
+            # La etiqueta P localiza directamente el título sin mutar SQLite.
+            cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+            cdp.click('[data-cmd=nfc-inspect]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Ficha del título: Baltic Avenue")'),
+                "etiqueta P abre la ficha concreta")
+            assert cdp.eval('document.querySelectorAll(".property").length')==1
+            assert cdp.eval('document.body.innerText.includes("Nueva persona 2")')
+            assert [p["balance"] for p in requests.get(
+                url+"/api/v1/games/current",timeout=3).json()["game"]["players"]]==[1540,1400]
+            cdp.click('[data-cmd=clear-nfc-focus]')
+            eventually(lambda:cdp.eval(
+                'document.querySelectorAll(".property").length===28'),
+                "volver a los 28 títulos sin perder selección general")
+            cdp.eval("window.__testCardText='MNP:1:P:00000000000000000000000000000000'")
+            cdp.click('[data-cmd=nfc-inspect]')
+            eventually(lambda:cdp.eval(
+                'document.querySelector("#notice").innerText.includes("Etiqueta no registrada")'),
+                "etiqueta P desconocida rechazada sin navegación")
+            assert cdp.eval('document.querySelectorAll(".property").length')==28
+            assert [p["balance"] for p in requests.get(
+                url+"/api/v1/games/current",timeout=3).json()["game"]["players"]]==[1540,1400]
+            cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Ficha del título: Baltic Avenue")'),
+                "la etiqueta P correcta reintenta sin reiniciar lector")
+            cdp.click('[data-cmd=clear-nfc-focus]')
+
+            # Una J registrada pero ajena a la partida no revela cuentas;
+            # una J asignada muestra saldo y títulos, sin autorizar pagos.
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
+            cdp.click('[data-cmd=nfc-inspect]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Tarjeta J reconocida")'),
+                "tarjeta J abre consulta de su participante")
+            assert cdp.eval('document.body.innerText.includes("$1,400")')
+            assert cdp.eval('document.body.innerText.includes("Consulta NFC: no se han efectuado pagos")')
+            assert [p["balance"] for p in requests.get(
+                url+"/api/v1/games/current",timeout=3).json()["game"]["players"]]==[1540,1400]
+            cdp.click('[data-cmd=show-property][data-pos="3"]')
+            eventually(lambda:cdp.eval(
+                'document.body.innerText.includes("Ficha del título: Baltic Avenue")'),
+                "abrir título propio desde tarjeta J sin segundo escaneo")
+            assert cdp.eval('document.querySelectorAll(".property").length')==1
+            cdp.click('[data-cmd=clear-nfc-focus]')
+            cdp.click('[data-tab=game]')
+            print("NFC_J_P_READ_ONLY_DIRECT_LOOKUP=PASS")
 
             # Escasez real: 2 jugadores, 3 unidades solicitadas,
             # solo 2 casas en banco. El mismo participante pide 2 piezas.
@@ -500,7 +588,7 @@ def run():
                 'document.body.innerText.includes("Etiqueta del título:")'),
                 "autorización de título con escasez")
             cdp.eval("window.__testCardText="+json.dumps(title_one_payload))
-            cdp.click('[data-cmd=auth-next]')
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Escasez de casas")'),
                 "solicitud antes de vender cualquiera de las dos casas")
@@ -511,7 +599,7 @@ def run():
                 'document.body.innerText.includes("Etiqueta del título:")'),
                 "título de segunda unidad del mismo jugador")
             cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
-            cdp.click('[data-cmd=auth-next]')
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Unidades solicitadas: 2")'),
                 "dos solicitudes del mismo jugador")
@@ -566,7 +654,7 @@ def run():
                 'document.body.innerText.includes("Etiqueta del título:")'),
                 "lectura NFC de la propiedad ganadora")
             cdp.eval("window.__testCardText="+json.dumps(title_one_payload))
-            cdp.click("[data-cmd=auth-next]")
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'Boolean(document.querySelector("[data-cmd=physical]"))'),
                 "segunda casa adjudicada")
@@ -611,7 +699,7 @@ def run():
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "NFC comprador de carta")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
-            cdp.click('[data-cmd=auth-next]')
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
                 .json()["game"]["held_cards"][0]["player_id"]==p2,
                 "transferencia de ejemplar único")
@@ -714,12 +802,12 @@ def run():
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "compraventa de liquidez comprador NFC")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
-            cdp.click('[data-cmd=auth-next]')
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Etiqueta del título:")'),
                 "título vendido para resolver deuda")
             cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
-            cdp.click('[data-cmd=auth-next]')
+            assert cdp.eval("window.__emitNfc(window.__testCardText)")
             eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
                 .json()["game"]["players"][0]["balance"]==200,
                 "venta aprobada y abonada al deudor")
@@ -741,6 +829,21 @@ def run():
             assert paid["players"][0]["status"]=="ACTIVE"
             assert paid["pending"] is None
             print("NFC_DEBT_RESCUE_PRIVATE_TITLE_SALE=PASS")
+
+            # La conexión no debe figurar como verde cuando se pierde la red
+            # aunque persista el token CSRF de una sesión anterior.
+            cdp.eval('window.__savedFetch=window.fetch;window.fetch=()=>Promise.reject(new Error("offline"))')
+            cdp.click('[data-cmd=pause]')
+            eventually(lambda:cdp.eval(
+                '!document.querySelector("#connection").classList.contains("online")'
+                ' && document.querySelector("#notice").innerText.includes("No hay comunicación")'),
+                "indicador de conexión apagado ante error de red")
+            cdp.eval('window.fetch=window.__savedFetch')
+            cdp.send("Page.reload",{"ignoreCache":True})
+            eventually(lambda:cdp.eval(
+                'document.querySelector("#connection").classList.contains("online")'),
+                "estado de conexión restaurado solo tras comunicación válida")
+            print("NO_FALSE_ONLINE_AFTER_NETWORK_FAILURE=PASS")
             if cdp.exceptions:
                 raise AssertionError("Excepciones JS de Chrome: "+repr(cdp.exceptions))
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")
