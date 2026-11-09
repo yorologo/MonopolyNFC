@@ -1,6 +1,6 @@
 # Matriz de conformidad DEMO y cierre de causas reincidentes
 
-**Versión de software:** 0.9.0 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Versión de software:** 0.9.1 · **Rama:** develop · **Fecha:** 2026-11-08.
 **Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
 constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
 
@@ -10,6 +10,10 @@ Una suite verde exige tres partidas completas **y** la aprobación de los
 escenarios dirigidos. Finalizar una partida no prueba una regla que nunca se
 ejercitó. Cada grupo de casos verifica estado, propietarios, dinero,
 inventario, errores esperados y persistencia en SQLite independiente.
+Si se alcanza el presupuesto de pasos con la partida `ACTIVE`, se reporta
+**INCONCLUSA POR HORIZONTE**, incluso si no hay bloqueos ni errores
+contables: no se inventa un ganador y el caso no cuenta como `FINISHED`.
+No se introducen turnos máximos ficticios en el motor para satisfacer el QA.
 
 | Familia | Escenario obligatorio | Evidencia ejecutable | Criterio |
 |---|---|---|---|
@@ -50,6 +54,12 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Persistencia | Copia de seguridad y reinicio de servicio | `tests/browser_e2e.py` | Estado SQLite recuperado, sin excepciones JS |
 | Aceptación | 2, 4 y 6 participantes a ganador | `tests/test_complete_games.py` | FINISHED, un vencedor, libro mayor e inventario correctos |
 | UI/NFC | Compra con J+P, intercambio J+J+P y subasta | `tests/browser_e2e.py` | Autorización contextual y saldo correcto |
+| UI/NFC | Cancelar consulta con HTTP pendiente | `tests/browser_e2e.py` | Respuesta tardía de `nfc/resolve` se ignora; no reabre una ficha abandonada |
+| UI/NFC | Cancelar alta de J durante consulta pendiente | `tests/browser_e2e.py` | Lectura cancelada no asigna tarjeta ni habilita JOIN; botón visible detiene NFC |
+| UI/NFC | Cancelar autorización económica durante respuesta pendiente | `tests/browser_e2e.py` | Ningún token tardío continúa J/J/P ni altera saldo |
+| UI | Intercambio con diálogo HTML nativo | `tests/browser_e2e.py` | Selector de comprador, consentimientos separados; cancelar no modifica DB |
+| UI | Hipoteca en negociación | `tests/browser_e2e.py` | Muestra interés, capital, total y evita cambios al cancelar |
+| UI | Venta durante deuda | `tests/browser_e2e.py` | Mínimo positivo en diálogo, J/J/P y deuda pagada después |
 | UI/NFC | Autorizar J/J/P en sesión continua | `tests/browser_e2e.py` | Una activación de lector; las otras tarjetas se leen consecutivamente y se confirma solo al final |
 | UI/NFC | Etiqueta errónea en autorización | `tests/browser_e2e.py` | Rechazo sin cargo; lector continúa esperando tarjeta correcta |
 | UI/NFC | Consultar directamente J o P | `tests/browser_e2e.py` | J consulta saldo y títulos; P abre la ficha; NFC desconocida falla sin navegar |

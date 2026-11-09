@@ -40,6 +40,13 @@ existencia de datos en JSON no autoriza una partida reglamentaria real.
   J muestra saldo y títulos; P abre la ficha de la casilla, sin transferir.
   El historial es legible y mantiene JSON técnico bajo un desplegable.
   El indicador de conexión solo muestra ONLINE después de respuestas HTTP.
+  En 0.9.1 se descartan resultados de NFC que llegan después de detener
+  el lector, navegar o reanudar otra sesión, sin alterar la partida.
+  La autorización enseña instrucciones desde la primera tarjeta y ofrece
+  cancelación visible. Los intercambios de títulos y cartas reutilizan
+  un formulario nativo HTML `dialog` con selector de comprador,
+  precio e intereses de hipoteca, dos consentimientos explícitos y
+  cancelación segura; se eliminaron los prompts de nombre exacto.
 - SQLite con FK, WAL, 4 migraciones comprobadas, inventario por ejemplar de
   cartas de cárcel retenidas, libro mayor de dos
   asientos, clave causal, versionado optimista, idempotencia, API y
@@ -142,7 +149,7 @@ aplican las verificaciones contextuales de tarjetas J y etiquetas P.
 La referencia detallada está en
 [correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
 
-## Matriz de regresión y políticas de edición (0.9.0)
+## Matriz de regresión y políticas de edición (0.9.1)
 
 Las obligaciones de cartas a múltiples jugadores se procesan de forma
 secuencial y auditable, sin crear deudas a varios acreedores simultáneamente.

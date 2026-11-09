@@ -41,6 +41,7 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",appl
 let readerSession = null;
 let focusedPropertyPosition = null;
 let focusedPlayerId = null;
+let pendingTrade = null;
 
 function tell(message, error=false) {
   notice.textContent = message;
@@ -276,16 +277,16 @@ function authorizationPanel() {
 function scanNextAuthorization() {
   const pending=pendingAuthorization;
   if(!pending || pending.next>=pending.scans.length)return;
-  useNfc(async text=>{
+  useNfc(async (text,session)=>{
     const scan=pending.scans[pending.next];
-    if(pendingAuthorization!==pending || !scan)return;
+    if(pendingAuthorization!==pending || readerSession!==session || !scan)return;
     try {
       // Resolución del servidor por cada lectura y autorización definitiva
       // dentro de la transacción: escanear no significa aceptar un pago.
       const result=await api("/api/v1/nfc/resolve",{
         method:"POST",body:{payload:text},
       });
-      if(pendingAuthorization!==pending)return;
+      if(pendingAuthorization!==pending || readerSession!==session)return;
       if(result.kind!==scan.kind || result.tag_id!==scan.tagId)
         throw new Error("Etiqueta incorrecta. Se espera "+scan.label+
           ". Acércala sin volver a iniciar el lector.");
@@ -303,8 +304,12 @@ function scanNextAuthorization() {
         tell("Verificada. Acerca ahora "+pending.scans[pending.next].label+
           " sin volver a pulsar ningún botón.");
       }
-    } catch(error) {tell(error.message,true);}
+    } catch(error) {
+      if(pendingAuthorization===pending && readerSession===session)
+        tell(error.message,true);
+    }
   },{continuous:true});
+  render();
   tell("Acerca "+pending.scans[pending.next].label+
     ". El escáner seguirá activo para todas las tarjetas de esta operación.");
 }
@@ -760,6 +765,53 @@ function historySummary(g,event) {
   if(typeof d.to==="string")parts.push("Destinatario: "+playerName(g,d.to));
   return parts.join(" · ")||"Movimiento registrado en la partida";
 }
+function openTradeDialog(kind,reference) {
+  const g=server.game;
+  const prop=kind==="TRADE"?g?.properties.find(p=>p.position===reference):null;
+  const card=kind==="TRANSFER_JAIL_CARD"?g?.held_cards?.find(c=>c.card_id===reference):null;
+  if(!prop && !card)throw new Error("El título o carta ya no está disponible.");
+  const sellerId=prop?.owner_id??card?.player_id;
+  const candidates=g.players.filter(p=>p.status==="ACTIVE"&&p.id!==sellerId);
+  if(!sellerId || !candidates.length)
+    throw new Error("No hay comprador activo disponible.");
+  const minimum=kind==="TRADE"&&g.pending?.kind==="DEBT"?1:0;
+  const mortgage=prop?.mortgaged?prop.mortgage:0;
+  const interest=Math.ceil(mortgage*g.profile.mortgage_interest_percent/100);
+  pendingTrade={kind,reference,gameId:g.id,stateVersion:g.state_version,
+    sellerId,minimum,mortgage,interest};
+  $("#trade-dialog-title").textContent=prop?"Negociar título":"Negociar carta de cárcel";
+  $("#trade-dialog-description").textContent=
+    (prop?prop.name+" (casilla "+prop.position+")":"Carta "+card.card_id)+
+    " · vendedor: "+playerName(g,sellerId);
+  $("#trade-buyer").innerHTML=choice(
+    candidates.map(p=>[p.id,p.icon+" "+p.name]),candidates[0].id);
+  $("#trade-amount").min=String(minimum);
+  $("#trade-amount").value=String(minimum);
+  $("#trade-seller-agree").checked=false;
+  $("#trade-buyer-agree").checked=false;
+  $("#trade-mortgage").classList.toggle("hidden",!mortgage);
+  $("#trade-mortgage").innerHTML=mortgage?
+    '<label class="inline-check"><input type="checkbox" id="trade-lift" '+
+    'name="unmortgage_on_transfer"> Levantar hipoteca al recibir el título</label>'+
+    '<p class="form-note">Interés obligatorio al banco: '+money(interest)+
+    ' · Capital para levantar: '+money(mortgage)+'</p>':"";
+  updateTradeCosts();
+  $("#trade-dialog").showModal();
+}
+function updateTradeCosts() {
+  if(!pendingTrade)return;
+  const g=server.game;
+  const buyer=g?.players.find(p=>p.id===$("#trade-buyer").value);
+  const amount=Number($("#trade-amount").value);
+  const lift=Boolean($("#trade-lift")?.checked);
+  const due=amount+pendingTrade.interest+(lift?pendingTrade.mortgage:0);
+  $("#trade-balance-note").textContent=
+    (buyer?"Saldo disponible de "+buyer.name+": "+money(buyer.balance)+". ":"")+
+    "Total a pagar: "+(Number.isSafeInteger(due)&&due>=0?money(due):"importe inválido")+
+    (buyer&&Number.isSafeInteger(due)&&due>buyer.balance?
+      ". El saldo es insuficiente; ajusta el trato.":"");
+}
+
 function renderHistory() {
   const g=server.game;
   if(!g)return '<div class="card">Todavía no hay una partida.</div>';
@@ -847,11 +899,14 @@ function renderNfcRegistration() {
 }
 
 function inspectNfc() {
-  useNfc(async payload=>{
+  useNfc(async (payload,session)=>{
     try {
       const result=await api("/api/v1/nfc/resolve",{
         method:"POST",body:{payload},
       });
+      // Si la persona detuvo el lector, cambió de sección o inició otro,
+      // esta respuesta no puede volver a abrir una ficha antigua.
+      if(readerSession!==session)return;
       const g=server.game;
       if(result.kind==="PROPERTY") {
         if(!g || result.edition_id!==g.profile.id ||
@@ -877,8 +932,11 @@ function inspectNfc() {
         render();
         tell("Tarjeta J verificada: "+player.name+". Solo consulta; no se ha movido dinero.");
       } else throw new Error("Etiqueta NFC de tipo desconocido.");
-    } catch(error) {tell(error.message,true);}
+    } catch(error) {
+      if(readerSession===session)tell(error.message,true);
+    }
   },{continuous:true});
+  render();
   tell("Acerca una tarjeta J o etiqueta P. Si te equivocas, el lector seguirá activo.");
 }
 
@@ -931,7 +989,12 @@ function render() {
   else if(server.tab==="properties") page=renderProperties();
   else if(server.tab==="history") page=renderHistory();
   else page=renderGame();
-  app.innerHTML=authorizationPanel()+page;
+  app.innerHTML=authorizationPanel()+
+    (readerSession && !pendingAuthorization?
+      '<section class="card mint"><h2>Lector NFC activo</h2>'+
+      '<p class="muted small">Acerca la tarjeta indicada. Puedes detener la lectura sin cambiar la partida.</p>'+
+      '<button class="secondary full" data-cmd="nfc-stop">Detener lector NFC</button></section>':"")+
+    page;
   if(server.busy)setBusy(true);
 }
 async function ensureAdmin() {
@@ -975,7 +1038,7 @@ function useNfc(onText,{continuous=false}={}) {
       catch {tell("No se pudo leer el texto de esta etiqueta.",true);return;}
       processing=true;
       if(!continuous)stopNfc();
-      try {await onText(text);}
+      try {await onText(text,controller);}
       catch(error) {tell(error.message,true);}
       finally {processing=false;}
       return;
@@ -1111,6 +1174,12 @@ document.addEventListener("click",async event=>{
     else if(cmd==="clear-nfc-focus"){
       focusedPlayerId=null;focusedPropertyPosition=null;render();
     }
+    else if(cmd==="nfc-stop"){
+      stopNfc();
+      scannedPlayerToken=null;
+      render();
+      tell("Lectura NFC cancelada. No se modificó la partida.");
+    }
     else if(cmd==="show-property"){
       const pos=Number(button.dataset.pos);
       if(!server.game?.properties.some(p=>p.position===pos))
@@ -1144,9 +1213,11 @@ document.addEventListener("click",async event=>{
     else if(cmd==="continue-card")await run("CONTINUE_CARD");
     else if(cmd==="choose-tax")await run("CHOOSE_TAX",{choice:button.dataset.choice});
     else if(cmd==="scan-player") {
-      useNfc(async text=>{
+      scannedPlayerToken=null;
+      useNfc(async (text,session)=>{
         try {
           const result=await api("/api/v1/nfc/resolve",{method:"POST",body:{payload:text}});
+          if(readerSession!==session)return;
           if(result.kind!=="PLAYER")throw new Error("La etiqueta NFC no es de jugador");
           if(server.game?.players.some(p=>p.card_id===result.tag_id)) {
             throw new Error("Esta tarjeta ya está asignada a otro participante en la partida.");
@@ -1155,8 +1226,11 @@ document.addEventListener("click",async event=>{
           stopNfc();
           tell("Tarjeta asignable al próximo participante. El saldo y las propiedades pertenecerán a esta partida, no a la tarjeta.");
           render();
-        }catch(error){tell(error.message,true);}
+        }catch(error){
+          if(readerSession===session)tell(error.message,true);
+        }
       },{continuous:true});
+      render();
     }
     else if(cmd==="claim")await run("CLAIM_RENT",{claim_id:button.dataset.id,
       player_id:button.dataset.player});
@@ -1203,48 +1277,12 @@ document.addEventListener("click",async event=>{
       if(cmd==="liquidate-group"&&!confirm("¿Vender TODOS los edificios de este grupo?"))return;
       await run(table[cmd],{position});
     } else if(cmd==="trade-jail-card") {
-      const held=server.game?.held_cards?.find(c=>c.card_id===button.dataset.cardId);
-      if(!held)throw new Error("La carta ya no está disponible.");
-      const potential=server.game.players.filter(p=>p.status==="ACTIVE"&&p.id!==held.player_id);
-      const selected=window.prompt("Nombre del comprador ("+potential.map(p=>p.name).join(", ")+"):");
-      if(!selected)return;
-      const buyer=potential.find(p=>p.name.toLowerCase()===selected.trim().toLowerCase())?.id;
-      if(!buyer)throw new Error("El comprador no está disponible.");
-      const raw=window.prompt("Importe acordado por la carta ($ Monopoly, 0 si se regala):");
-      if(raw===null)return;
-      if(!/^\d+$/.test(raw.trim()))throw new Error("Introduce un importe entero.");
-      const amount=Number(raw);
-      if(!Number.isSafeInteger(amount))throw new Error("Importe inválido.");
-      if(!confirm("¿Confirman ambas partes la entrega de la carta física "+
-                  held.card_id+" por "+money(amount)+"?"))return;
-      await run("TRANSFER_JAIL_CARD",{card_id:held.card_id,buyer_id:buyer,amount,
-        seller_accepted:true,buyer_accepted:true});
+      openTradeDialog("TRANSFER_JAIL_CARD",button.dataset.cardId);
     } else if(cmd==="trade") {
-      const position=Number(button.dataset.pos);
-      const prop=server.game.properties.find(p=>p.position===position);
-      const potential=server.game.players.filter(p=>p.status==="ACTIVE"&&p.id!==prop.owner_id);
-      const names=potential.map(p=>p.name).join(", ");
-      const selected=window.prompt("Nombre del comprador ("+names+"):");
-      if(!selected)return;
-      const buyer=potential.find(p=>p.name.toLowerCase()===selected.trim().toLowerCase())?.id;
-      if(!buyer)throw new Error("Selecciona exactamente un comprador de la lista.");
-      const amountText=window.prompt("Precio de venta ($ Monopoly, 0 si se regala):");
-      if(amountText===null)return;
-      if(!/^\d+$/.test(amountText.trim()))throw new Error("Introduce el importe explícitamente.");
-      const amount=Number(amountText);
-      if(!Number.isSafeInteger(amount))throw new Error("Precio inválido");
-      if(server.game.pending?.kind==="DEBT"&&amount<1)
-        throw new Error("Para obtener liquidez durante una deuda, la venta debe aportar dinero.");
-      const mortgage=prop.mortgaged?prop.mortgage:0;
-      const interest=Math.ceil(mortgage*server.game.profile.mortgage_interest_percent/100);
-      const lift=prop.mortgaged?confirm("El comprador pagará "+money(interest)+
-        " al banco para conservar la hipoteca. ¿Desea levantarla inmediatamente pagando también "+
-        money(mortgage)+" de capital?"):false;
-      if(!confirm("¿Confirman AMBAS partes la transferencia del título por "+money(amount)+
-          (mortgage?" y "+money(interest+(lift?mortgage:0))+" al banco":"")+"?"))return;
-      await run("TRADE",{position,buyer_id:buyer,amount,
-        unmortgage_on_transfer:lift,
-        seller_accepted:true,buyer_accepted:true});
+      openTradeDialog("TRADE",Number(button.dataset.pos));
+    } else if(cmd==="trade-cancel") {
+      $("#trade-dialog").close();
+      pendingTrade=null;
     } else if(cmd==="auth-next") {
       scanNextAuthorization();
     } else if(cmd==="auth-cancel") {
@@ -1273,6 +1311,10 @@ document.addEventListener("click",async event=>{
   }catch(error){tell(error.message,true);}
 });
 document.addEventListener("change",event=>{
+  if(["trade-buyer","trade-amount","trade-lift"].includes(event.target.id)) {
+    updateTradeCosts();
+    return;
+  }
   if(event.target.id==="tag-kind") {
     nfcKind=event.target.value;
     render();
@@ -1284,6 +1326,8 @@ document.addEventListener("change",event=>{
     applyTheme();
   }
 });
+$("#trade-amount").addEventListener("input",updateTradeCosts);
+$("#trade-dialog").addEventListener("close",()=>{pendingTrade=null;});
 document.addEventListener("submit",async event=>{
   const form=event.target;
   event.preventDefault();
@@ -1293,7 +1337,36 @@ document.addEventListener("submit",async event=>{
     return;
   }
   const data=new FormData(form);
-  if(form.id==="join-form") {
+  if(form.id==="trade-form") {
+    const deal=pendingTrade;
+    const g=server.game;
+    if(!deal || !g || deal.gameId!==g.id || deal.stateVersion!==g.state_version) {
+      $("#trade-dialog").close();
+      tell("La partida cambió. Abre otra vez el intercambio para revisar el saldo.",true);
+      return;
+    }
+    const buyerId=String(data.get("buyer_id")||"");
+    const buyer=g.players.find(p=>p.id===buyerId&&p.status==="ACTIVE");
+    const amount=Number(data.get("amount"));
+    const lift=data.has("unmortgage_on_transfer");
+    const due=amount+deal.interest+(lift?deal.mortgage:0);
+    if(!buyer || buyer.id===deal.sellerId ||
+       !Number.isSafeInteger(amount) || amount<deal.minimum ||
+       !Number.isSafeInteger(due) || due>buyer.balance ||
+       !data.has("seller_accepted") || !data.has("buyer_accepted")) {
+      tell("Revisa comprador, precio, saldo y consentimiento de ambas partes.",true);
+      return;
+    }
+    const action=deal.kind;
+    const payload=action==="TRADE"?
+      {position:deal.reference,buyer_id:buyerId,amount,
+       unmortgage_on_transfer:lift,seller_accepted:true,buyer_accepted:true}:
+      {card_id:deal.reference,buyer_id:buyerId,amount,
+       seller_accepted:true,buyer_accepted:true};
+    $("#trade-dialog").close();
+    pendingTrade=null;
+    await run(action,payload);
+  } else if(form.id==="join-form") {
     if(server.game.require_player_cards&&!scannedPlayerToken) {
       tell("Escanea primero la tarjeta NFC elegida para este participante.",true);
       return;

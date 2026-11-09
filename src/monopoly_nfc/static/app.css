@@ -202,6 +202,10 @@ blockquote{margin:8px 0;padding:10px;border-left:3px solid var(--mint);color:var
 .nfc-result-modal{background:var(--panel);color:var(--text);border:1px solid var(--mint);
   border-radius:18px;padding:24px;width:min(400px,calc(100vw - 32px));box-shadow:0 22px 70px #0008}
 .nfc-result-modal::backdrop{background:#07121acb}
+.trade-modal{width:min(480px,calc(100vw - 24px));max-height:calc(100dvh - 30px);
+  overflow-y:auto;overscroll-behavior:contain;padding:20px}
+.trade-modal form{gap:10px}
+.trade-modal .inline-check{font-size:13px}
 .nfc-result-icon{width:56px;height:56px;display:grid;place-items:center;border-radius:50%;
   background:var(--mint);color:#092c25;font-size:31px;font-weight:800;margin-bottom:14px}
 .nfc-result-modal h2{font-size:22px}

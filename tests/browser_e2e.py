@@ -94,6 +94,18 @@ class CDP:
             if(!form)return false;form.requestSubmit();return true;}})()""")
         assert result,selector
 
+    def submit_trade(self,buyer_id,amount,lift=False):
+        eventually(lambda:self.eval('document.querySelector("#trade-dialog").open'),
+                   "formulario nativo de negociación")
+        self.fill("#trade-buyer",buyer_id)
+        self.fill("#trade-amount",str(amount))
+        if lift:
+            assert self.eval('Boolean(document.querySelector("#trade-lift"))')
+            self.eval('document.querySelector("#trade-lift").checked=true')
+        self.eval('document.querySelector("#trade-seller-agree").checked=true;'+
+                  'document.querySelector("#trade-buyer-agree").checked=true')
+        self.submit("#trade-form")
+
     def close(self):
         self.ws.close()
 
@@ -280,6 +292,23 @@ def run():
             cdp.click('[data-cmd=mortgage][data-pos="3"]')
             eventually(lambda:cdp.eval('Boolean(document.querySelector(\'[data-cmd=unmortgage][data-pos="3"]\'))'),
                        "hipoteca de propiedad")
+            before_trade=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            cdp.click('[data-cmd=trade][data-pos="3"]')
+            eventually(lambda:cdp.eval('document.querySelector("#trade-dialog").open'),
+                       "negociar hipoteca sin prompts")
+            cdp.fill('#trade-amount','40')
+            assert cdp.eval('Boolean(document.querySelector("#trade-lift"))')
+            cdp.eval('document.querySelector("#trade-lift").click()')
+            assert cdp.eval('document.querySelector("#trade-balance-note").innerText.includes("$73")')
+            assert cdp.eval('document.body.scrollWidth<=window.innerWidth+3')
+            cdp.click('[data-cmd=trade-cancel]')
+            assert not cdp.eval('document.querySelector("#trade-dialog").open')
+            after_cancel=requests.get(url+"/api/v1/games/current",timeout=3).json()["game"]
+            assert [p["balance"] for p in before_trade["players"]]==[
+                p["balance"] for p in after_cancel["players"]]
+            assert next(p["mortgaged"] for p in after_cancel["properties"]
+                        if p["position"]==3)
+            print("MORTGAGE_TRADE_PRICE_PREVIEW_NO_MUTATION=PASS")
             cdp.click('[data-cmd=unmortgage][data-pos="3"]')
             eventually(lambda:cdp.eval('Boolean(document.querySelector(\'[data-cmd=mortgage][data-pos="3"]\'))'),
                        "levantamiento hipoteca")
@@ -400,6 +429,42 @@ def run():
               }
             };"""
             cdp.eval(fake_reader)
+            # Se retiene solo la próxima resolución NFC para probar la
+            # cancelación cuando la petición HTTP ya está en vuelo.
+            cdp.eval("""window.__holdNextNfc=()=>{
+              const normalFetch=window.fetch.bind(window);
+              window.__heldNfcPending=false;
+              window.__heldNfcRelease=null;
+              window.fetch=(url,opts)=>{
+                if(String(url).includes("/api/v1/nfc/resolve")){
+                  window.fetch=normalFetch;
+                  return new Promise(resolve=>{
+                    window.__heldNfcPending=true;
+                    window.__heldNfcRelease=()=>{
+                      normalFetch(url,opts).then(response=>{
+                        window.__heldNfcPending=false;resolve(response);
+                      });
+                    };
+                  });
+                }
+                return normalFetch(url,opts);
+              };
+            };""")
+            cdp.eval('window.__holdNextNfc()')
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.click('[data-cmd=scan-player]')
+            eventually(lambda:cdp.eval('window.__heldNfcPending'),
+                       "tarjeta J leída, resolución pendiente")
+            assert cdp.eval('Boolean(document.querySelector("[data-cmd=nfc-stop]"))')
+            cdp.click('[data-cmd=nfc-stop]')
+            cdp.eval('window.__heldNfcRelease()')
+            eventually(lambda:cdp.eval('!window.__heldNfcPending'),
+                       "respuesta de J cancelada liberada")
+            cdp.eval('new Promise(resolve=>setTimeout(resolve,150))')
+            assert not cdp.eval('document.body.innerText.includes("Tarjeta NFC leída para el participante actual")')
+            assert cdp.eval('document.querySelector("#join-form button[type=submit]").disabled')
+            assert not cdp.eval('Boolean(document.querySelector("[data-cmd=nfc-stop]"))')
+            print("NFC_REGISTRATION_CANCELLED_HTTP_RESPONSE_IGNORED=PASS")
             for i,(label,icon) in enumerate((("Nueva persona 1","🚢"),("Nueva persona 2","🐕"))):
                 if i==0:
                     cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
@@ -472,15 +537,39 @@ def run():
 
             # Venta: NFC del vendedor, luego comprador, luego título P.
             cdp.click('[data-tab=properties]')
-            cdp.eval("""window.confirm=()=>true;
-              window.prompt=(message)=>{
-                if(message.startsWith("Nombre del comprador"))return "Nueva persona 2";
-                if(message.startsWith("Precio de venta"))return "100";
-                return "ABANDONAR";
-              }""")
+            cdp.eval('window.confirm=()=>true')
+            cdp.click('[data-cmd=trade][data-pos="3"]')
+            eventually(lambda:cdp.eval('document.querySelector("#trade-dialog").open'),
+                       "negociación nativa sin escribir nombre")
+            assert cdp.eval('document.querySelector("#trade-buyer").options.length')==1
+            assert not cdp.eval('document.querySelector("#trade-form").checkValidity()')
+            assert not cdp.eval('Boolean(document.querySelector("[data-cmd=auth-next]"))')
+            cdp.click('[data-cmd=trade-cancel]')
+            assert not cdp.eval('document.querySelector("#trade-dialog").open')
+            assert [p["balance"] for p in requests.get(url+"/api/v1/games/current",
+                timeout=3).json()["game"]["players"]]==[1440,1500]
+            print("TRADE_NATIVE_DIALOG_CANCEL_NO_MUTATION=PASS")
+            cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.eval("window.__holdNextNfc()")
+            cdp.click('[data-cmd=trade][data-pos="3"]')
+            cdp.submit_trade(new_game["players"][1]["id"],100)
+            eventually(lambda:cdp.eval('window.__heldNfcPending'),
+                       "autorización con tarjeta J pendiente de resolver")
+            assert cdp.eval('Boolean(document.querySelector("[data-cmd=auth-cancel]"))')
+            cdp.click('[data-cmd=auth-cancel]')
+            cdp.eval('window.__heldNfcRelease()')
+            eventually(lambda:cdp.eval('!window.__heldNfcPending'),
+                       "autorización J cancelada, respuesta liberada")
+            cdp.eval('new Promise(resolve=>setTimeout(resolve,150))')
+            assert not cdp.eval('Boolean(document.querySelector("[data-cmd=auth-next]"))')
+            assert [p["balance"] for p in requests.get(url+"/api/v1/games/current",
+                timeout=3).json()["game"]["players"]]==[1440,1500]
+            print("NFC_AUTH_CANCELLED_HTTP_RESPONSE_IGNORED=PASS")
+
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
             scans_before=cdp.eval("window.__testNfcScanCalls")
             cdp.click('[data-cmd=trade][data-pos="3"]')
+            cdp.submit_trade(new_game["players"][1]["id"],100)
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "validación de la tarjeta compradora")
@@ -555,6 +644,39 @@ def run():
             cdp.click('[data-cmd=clear-nfc-focus]')
             cdp.click('[data-tab=game]')
             print("NFC_J_P_READ_ONLY_DIRECT_LOOKUP=PASS")
+
+            # Adversarial: usuario cancela una consulta J/P después de leer
+            # la etiqueta, mientras la respuesta de /resolve sigue en vuelo.
+            # Nunca debe reaparecer la ficha tras cambiar de sección.
+            cdp.eval("""window.__nativeFetch=window.fetch.bind(window);
+              window.__staleNfcPending=false;
+              window.__releaseStaleNfc=null;
+              window.fetch=(url,opts)=>{
+                if(String(url).includes("/api/v1/nfc/resolve"))return new Promise(resolve=>{
+                  window.__staleNfcPending=true;
+                  window.__releaseStaleNfc=()=>{
+                    window.__nativeFetch(url,opts).then(response=>{
+                      window.__staleNfcPending=false;resolve(response);
+                    });
+                  };
+                });
+                return window.__nativeFetch(url,opts);
+              };""")
+            cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
+            cdp.click('[data-cmd=nfc-inspect]')
+            eventually(lambda:cdp.eval('window.__staleNfcPending'),
+                       "consulta NFC con respuesta retenida")
+            cdp.click('[data-tab=history]')
+            assert cdp.eval('document.querySelector("[data-tab=history]").getAttribute("aria-current")')=="page"
+            cdp.eval('window.__releaseStaleNfc()')
+            eventually(lambda:cdp.eval('!window.__staleNfcPending'),
+                       "respuesta NFC retenida liberada")
+            cdp.eval('new Promise(resolve=>setTimeout(resolve,180))')
+            assert cdp.eval('document.querySelector("[data-tab=history]").getAttribute("aria-current")')=="page", "NFC cancelada reabrió la ficha"
+            assert not cdp.eval('document.body.innerText.includes("Ficha del título: Baltic Avenue")')
+            cdp.eval('window.fetch=window.__nativeFetch')
+            cdp.click('[data-tab=game]')
+            print("NFC_CANCELLED_IN_FLIGHT_RESPONSE_IGNORED=PASS")
 
             # Escasez real: 2 jugadores, 3 unidades solicitadas,
             # solo 2 casas en banco. El mismo participante pide 2 piezas.
@@ -683,18 +805,14 @@ def run():
             eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-tab=properties]"))'),
                        "UI carta única en propiedades")
             cdp.eval(fake_reader)
-            cdp.eval("""window.confirm=()=>true;
-                window.prompt=(msg)=>{
-                  if(msg.startsWith("Nombre del comprador"))return "Nueva persona 2";
-                  if(msg.startsWith("Importe acordado"))return "50";
-                  return "ABANDONAR";
-                }""")
+            cdp.eval('window.confirm=()=>true')
             cdp.click('[data-tab=properties]')
             eventually(lambda:cdp.eval(
                 'Boolean(document.querySelector("[data-cmd=trade-jail-card]"))'),
                 "opción de negociar carta de cárcel")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
             cdp.click('[data-cmd=trade-jail-card][data-card-id="CC-05"]')
+            cdp.submit_trade(p2,50)
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "NFC comprador de carta")
@@ -786,18 +904,15 @@ def run():
                 'document.body.innerText.includes("Deuda exigible")'),
                 "deuda exigible restaurada")
             cdp.eval(fake_reader)
-            cdp.eval("""window.confirm=()=>true;
-                window.prompt=msg=>{
-                  if(msg.startsWith("Nombre del comprador"))return "Nueva persona 2";
-                  if(msg.startsWith("Precio de venta"))return "200";
-                  return "ABANDONAR";
-                }""")
+            cdp.eval('window.confirm=()=>true')
             cdp.click('[data-tab=properties]')
             eventually(lambda:cdp.eval(
                 'Boolean(document.querySelector("[data-cmd=trade][data-pos=\\"3\\"]"))'),
                 "venta privada de título para pagar impuesto")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
             cdp.click('[data-cmd=trade][data-pos="3"]')
+            assert cdp.eval('document.querySelector("#trade-amount").min')=="1"
+            cdp.submit_trade(p2,200)
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Tarjeta de Nueva persona 2")'),
                 "compraventa de liquidez comprador NFC")

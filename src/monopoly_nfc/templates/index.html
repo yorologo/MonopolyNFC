@@ -43,6 +43,30 @@
       <p id="nfc-result-description"></p>
       <button class="primary full" type="button" data-cmd="close-nfc-dialog">Entendido</button>
     </dialog>
+    <dialog id="trade-dialog" class="nfc-result-modal trade-modal" aria-labelledby="trade-dialog-title">
+      <h2 id="trade-dialog-title">Negociar con otro participante</h2>
+      <p id="trade-dialog-description" class="muted"></p>
+      <form id="trade-form">
+        <label for="trade-buyer">Comprador</label>
+        <select id="trade-buyer" name="buyer_id" required></select>
+        <label for="trade-amount">Precio acordado ($ Monopoly)</label>
+        <input id="trade-amount" name="amount" type="number" step="1" min="0" value="0" required>
+        <div id="trade-mortgage" class="hidden"></div>
+        <p id="trade-balance-note" class="form-note"></p>
+        <label class="inline-check">
+          <input id="trade-seller-agree" name="seller_accepted" type="checkbox" required>
+          El vendedor acepta entregar el título o carta.
+        </label>
+        <label class="inline-check">
+          <input id="trade-buyer-agree" name="buyer_accepted" type="checkbox" required>
+          El comprador acepta pagar y recibir el material.
+        </label>
+        <p class="form-note">Después se exigirán las tarjetas J y, si está registrada,
+          la etiqueta P. Esta pantalla no transfiere dinero por sí sola.</p>
+        <button class="primary full" type="submit">Autorizar intercambio</button>
+        <button class="secondary full" type="button" data-cmd="trade-cancel">Cancelar</button>
+      </form>
+    </dialog>
     <footer class="footer">Solo dinero ficticio de Monopoly · Datos locales en Termux · Sin conexión a internet requerida</footer>
   </div>
 </body>

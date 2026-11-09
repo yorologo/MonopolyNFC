@@ -179,7 +179,7 @@ la preparación de nuevas etiquetas se bloquea en una partida `ACTIVE` o
 `PAUSED`. **Seleccionar y escanear una tarjeta existente sí es
 posible al registrar participantes de una partida nueva.**
 
-**Consulta rápida en la mesa (0.9.0):** en **Partida**, **Títulos** o
+**Consulta rápida en la mesa (0.9.1):** en **Partida**, **Títulos** o
 **Más**, pulsa **Consultar NFC**. Una tarjeta **J** muestra el saldo y
 títulos del participante asignado; toca un título de la lista para ver
 su ficha. Una etiqueta **P** abre directamente el título, propietario,
@@ -187,7 +187,10 @@ hipoteca y construcciones. Es una **consulta de solo lectura**:
 no autoriza pagos ni traspasos. Las tarjetas no registradas o ajenas
 a la partida se rechazan y se puede reintentar sin reactivar el lector.
 El historial ahora presenta nombres legibles y conserva detalles
-técnicos bajo un desplegable. Ver [guía de prueba NFC](docs/nfc-smoke-test.md).
+técnicos bajo un desplegable. La consulta NFC y la lectura para registrar
+participantes pueden cancelarse sin procesar respuestas pendientes
+de red. Un botón visible permite detener el lector y la autorización
+J/J/P muestra las instrucciones desde la primera tarjeta. Ver [guía de prueba NFC](docs/nfc-smoke-test.md).
 
 ## Bancarrota, subastas de piezas y negociaciones (DEMO)
 
@@ -207,6 +210,15 @@ técnicos bajo un desplegable. Ver [guía de prueba NFC](docs/nfc-smoke-test.md)
   puede **retirar su última solicitud** sin bloquear la partida.
   El pago y el inventario solo cambian al adjudicar la pieza; los títulos
   permanecen con sus dueños. Se reutilizan el libro mayor y las subastas.
+- **Negociar títulos y cartas sin escribir nombres:** desde **Títulos**
+  elige **Vender / negociar** o **Negociar esta carta**. El formulario
+  muestra los participantes activos en una lista, el precio en dinero
+  Monopoly y dos confirmaciones separadas de vendedor/comprador.
+  Los títulos hipotecados muestran el interés y el capital adicional
+  para levantar la hipoteca, además del total según lo seleccionado.
+  Cancelar el formulario no mueve dinero. Después se solicitan las
+  tarjetas NFC J/J y, si procede, P; la operación sigue bajo el
+  mismo control atómico del servidor.
 - **Vender un título para pagar una deuda** es posible: en **Títulos**,
   el deudor puede vender una propiedad sin construcciones por un precio
   positivo. Se exigen consentimiento bilateral, fondos y autorización NFC
