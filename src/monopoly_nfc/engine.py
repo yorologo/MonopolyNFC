@@ -22,7 +22,7 @@ from .rules import (
 
 ICONS = ["🚗","🎩","🐈","🚢","🐕","🧵","👢","🚂","🦆","🦖","🐎","🛞"]
 VALID_ACTIONS = {
-    "JOIN", "START", "ROLL", "CORRECT_ROLL", "CONFIRM_MOVE", "END_TURN", "BUY",
+    "JOIN", "START", "ROLL", "CORRECT_ROLL", "CONFIRM_MOVE", "END_TURN", "BUY", "REVERSE_OPERATION",
     "OPEN_AUCTION", "BID", "CLOSE_AUCTION", "CLAIM_RENT",
     "PAY_DEBT", "BUY_BUILDING", "SELL_BUILDING", "LIQUIDATE_GROUP",
     "MORTGAGE", "UNMORTGAGE", "TRADE", "CHOOSE_CARD",
@@ -142,6 +142,19 @@ def _transfer(conn: sqlite3.Connection, g: dict, event_id: str,
                            _account(conn, g["id"], to_id))
     if origin["kind"] == "PLAYER" and origin["balance"] < amount:
         raise GameError("INSUFFICIENT_FUNDS", "Fondos insuficientes", 422)
+    original_cause = cause
+    seen = set()
+    while previous := conn.execute('SELECT id FROM transactions WHERE game_id=? AND cause=?',
+                                  (g['id'],cause)).fetchone():
+        if previous['id'] in seen:
+            raise GameError('LEDGER_INTEGRITY','Cadena de correcciones inválida',503)
+        seen.add(previous['id'])
+        compensated = conn.execute('SELECT 1 FROM transactions WHERE game_id=? AND cause=?',
+                                   (g['id'],'reverse:'+previous['id'])).fetchone()
+        if not compensated:
+            raise GameError('DATA_CONFLICT','Esta obligación ya tiene un pago vigente')
+        # Reabrir una obligación exige compensación explícita de cada pago anterior.
+        cause = original_cause + ':after-reversal:' + previous['id']
     tid = _id("tx-")
     conn.execute("""INSERT INTO transactions
       (id,game_id,event_id,kind,cause,idempotency_key,created_at)
@@ -214,6 +227,36 @@ def _charge(conn: sqlite3.Connection, g: dict, payer: str, receiver: str | None,
     return True
 
 
+def _continue_obligations(conn: sqlite3.Connection, g: dict, context: dict) -> None:
+    remaining=conn.execute("""SELECT id FROM debts WHERE game_id=?
+        AND status='OPEN' ORDER BY rowid LIMIT 1""",(g["id"],)).fetchone()
+    queue=context.get("card_queue",[])
+    jail_move=context.get("jail_move")
+    if remaining:
+        value={"kind":"DEBT","debt_id":remaining["id"],"card_queue":queue}
+        if jail_move:
+            value["jail_move"]=jail_move
+        _pending(conn,g,value,"BLOCKED")
+    elif jail_move:
+        debt=_row(conn,"SELECT debtor_id,status FROM debts WHERE game_id=? AND id=?",
+                  (g["id"],jail_move["debt_id"]))
+        player=_row(conn,"SELECT * FROM game_players WHERE game_id=? AND id=?",
+                    (g["id"],debt["debtor_id"]))
+        if debt["status"]=="PAID" and player["status"]=="ACTIVE":
+            conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
+                         (player["id"],))
+            dice=jail_move["dice"]
+            dest=(player["position"]+sum(dice))%40
+            _move(conn,g,player,dest,salary=passing_go(player["position"],dest),
+                  dice_total=sum(dice),reason="JAIL_THIRD_ROLL_AFTER_DEBT")
+        else:
+            _pending(conn,g,{"kind":"CARD_QUEUE","queue":queue} if queue else None,
+                     "BLOCKED" if queue else "READY_END")
+    else:
+        _pending(conn,g,{"kind":"CARD_QUEUE","queue":queue} if queue else None,
+                 "BLOCKED" if queue else "READY_END")
+
+
 def _advance_card_queue(conn: sqlite3.Connection, g: dict, queue: list[dict],
                         req: str) -> None:
     """Un pago de carta por acción; el DEMO usa orden de turno documentado.
@@ -279,6 +322,7 @@ def _check_invariants(conn: sqlite3.Connection, g: dict) -> None:
 
 
 def _state(conn: sqlite3.Connection, g: dict) -> dict:
+    from .recovery import preview
     game = _game(conn, g["id"])
     profile = _profile(game)
     players = [dict(row) for row in conn.execute("""SELECT p.id,p.name,p.icon,p.turn_order,p.position,
@@ -340,6 +384,7 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         "claims": claims, "debts": debts, "auctions": auctions,
         "held_cards":held_cards,
         "physical_actions": physical, "history": history,
+        "recovery": preview(conn,game),
     }
 
 
@@ -862,6 +907,11 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
 
 def _execute(conn: sqlite3.Connection, g: dict, action: str,
              data: dict, req: str) -> None:
+    if action == 'REVERSE_OPERATION':
+        from .recovery import reverse
+        _active_game(g)
+        reverse(conn,g,data,req)
+        return
     profile = _profile(g)
     if g["status"] == "PAUSED" and action not in ("RESUME", "ABANDON"):
         raise GameError("GAME_LOCKED", "La partida está en pausa")
@@ -1286,9 +1336,11 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
                 next_pos=queue[0]
                 aid=_open_auction(conn,g,next_pos)
                 _pending(conn,g,{"kind":"AUCTION","auction_id":aid,
-                                 "position":next_pos,"queue_rest":queue[1:]},"BLOCKED")
+                                 "position":next_pos,"queue_rest":queue[1:],
+                                 "card_queue":p.get("card_queue",[]),
+                                 "jail_move":p.get("jail_move")},"BLOCKED")
             else:
-                _pending(conn,g,None)
+                _continue_obligations(conn,g,p)
         return
 
     if action == "CLAIM_RENT":
@@ -1316,6 +1368,28 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
                   (g["id"],debt_id))
         if debt["status"]!="OPEN":
             raise GameError("DEBT_ALREADY_RESOLVED","La obligación ya fue resuelta")
+        context=dict(pending or {})
+        jail_move=context.get("jail_move")
+        if not jail_move and context.get("jail_dice"):
+            jail_move={"debt_id":context.get("debt_id"),"dice":context["jail_dice"]}
+        if jail_move:
+            if not isinstance(jail_move,dict):
+                raise GameError("JAIL_CONTEXT_UNVERIFIED","Contexto de cárcel no verificable")
+            jail_debt=conn.execute("SELECT * FROM debts WHERE game_id=? AND id=?",
+                                   (g["id"],jail_move.get("debt_id"))).fetchone()
+            dice=jail_move.get("dice")
+            if (jail_debt is None or not jail_debt["cause"].startswith("jailthird:")
+                    or jail_debt["status"] not in {"OPEN","PAID"}
+                    or context.get("card_queue")
+                    or not isinstance(dice,list) or len(dice)!=2
+                    or any(type(d) is not int or not 1<=d<=6 for d in dice)):
+                raise GameError("JAIL_CONTEXT_UNVERIFIED",
+                                "No se puede verificar la tirada de salida de cárcel")
+            context["jail_move"]=jail_move
+        if debt["cause"].startswith("jailthird:") and (
+                not jail_move or jail_move["debt_id"]!=debt_id):
+            raise GameError("JAIL_CONTEXT_UNVERIFIED",
+                            "Faltan los dados verificados del tercer intento de cárcel")
         if _account(conn,g["id"],debt["debtor_id"])["balance"] < debt["amount"]:
             raise GameError("INSUFFICIENT_FUNDS","Vende edificios o hipoteca antes de pagar",422)
         event=_event(conn,g,"DEBT_PAID",debt["debtor_id"],
@@ -1327,30 +1401,13 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             conn.execute("""UPDATE rent_claims SET status='PAID'
                WHERE game_id=? AND id=? AND status='CLAIMED'""",
                (g["id"],debt["cause"].split(":",1)[1]))
-        jail_dice=(pending or {}).get("jail_dice") if pending else None
-        remaining=conn.execute("SELECT id FROM debts WHERE game_id=? AND status='OPEN' ORDER BY rowid LIMIT 1",
-                               (g["id"],)).fetchone()
-        queue=(pending or {}).get("card_queue",[])
-        if remaining:
-            _pending(conn,g,{"kind":"DEBT","debt_id":remaining["id"],
-                             "card_queue":queue},"BLOCKED")
-        elif queue:
-            _pending(conn,g,{"kind":"CARD_QUEUE","queue":queue},"BLOCKED")
-        else:
-            _pending(conn,g,None)
-        if not remaining and debt["cause"].startswith("jailpay:"):
+        if debt["cause"].startswith("jailpay:"):
             conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
                          (debt["debtor_id"],))
-            conn.execute("UPDATE games SET turn_state='AWAITING_ROLL' WHERE id=?",
-                         (g["id"],))
             _event(conn,g,"JAILED_RELEASED",debt["debtor_id"],{"method":"DEBT_SETTLED"})
-        if not remaining and jail_dice and debt["cause"].startswith("jailthird:"):
-            player=_player(conn,g["id"],debt["debtor_id"])
-            conn.execute("UPDATE game_players SET in_jail=0,jail_attempts=0 WHERE id=?",
-                         (player["id"],))
-            dest=(player["position"]+sum(jail_dice))%40
-            _move(conn,g,player,dest,salary=passing_go(player["position"],dest),
-                  dice_total=sum(jail_dice),reason="JAIL_THIRD_ROLL_AFTER_DEBT")
+        _continue_obligations(conn,g,context)
+        if debt["cause"].startswith("jailpay:") and not _game(conn,g["id"])["pending_json"]:
+            conn.execute("UPDATE games SET turn_state='AWAITING_ROLL' WHERE id=?",(g["id"],))
         return
 
     if action in ("BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP",
@@ -1698,9 +1755,7 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             queued=p.get("card_queue",[])
             alive=conn.execute("""SELECT COUNT(*) FROM game_players
                 WHERE game_id=? AND status='ACTIVE'""",(g["id"],)).fetchone()[0]
-            _pending(conn,g,{"kind":"CARD_QUEUE","queue":queued}
-                     if queued and alive>1 else None,
-                     "BLOCKED" if queued and alive>1 else "READY_END")
+            _continue_obligations(conn,g,dict(p,card_queue=queued if alive>1 else []))
             return
         total_due=sum(d["amount"] for d in obligations)
         props=_properties(conn,g)
@@ -1815,26 +1870,27 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         if interest_debt:
             # Mantener la cola tras pagar los intereses hipotecarios.
             _pending(conn,g,{"kind":"DEBT","debt_id":interest_debt,
-                             "card_queue":queued},"BLOCKED")
+                             "card_queue":queued,"jail_move":p.get("jail_move")},"BLOCKED")
         elif creditor_id is None and owned and alive>1:
             # Todas las propiedades devueltas se subastan sin hipotecas.
             _pending(conn,g,{"kind":"BANK_AUCTION_QUEUE",
-                             "positions":[s["position"] for s in owned]},"BLOCKED")
-        elif queued and alive>1:
-            _pending(conn,g,{"kind":"CARD_QUEUE","queue":queued},"BLOCKED")
+                             "positions":[s["position"] for s in owned],
+                             "card_queue":queued,"jail_move":p.get("jail_move")},"BLOCKED")
         else:
-            _pending(conn,g,None)
+            _continue_obligations(conn,g,dict(p,card_queue=queued if alive>1 else []))
         return
 
     if action == "NEXT_BANK_AUCTION":
         p=_get_pending(g,"BANK_AUCTION_QUEUE")
         if not p["positions"]:
-            _pending(conn,g,None)
+            _continue_obligations(conn,g,p)
             return
         positions=p["positions"]
         auction_id=_open_auction(conn,g,positions[0])
         _pending(conn,g,{"kind":"AUCTION","auction_id":auction_id,
-                        "position":positions[0],"queue_rest":positions[1:]},"BLOCKED")
+                        "position":positions[0],"queue_rest":positions[1:],
+                        "card_queue":p.get("card_queue",[]),
+                        "jail_move":p.get("jail_move")},"BLOCKED")
         return
 
     raise GameError("INVALID_ACTION", "La acción no existe o no está disponible", 404)
@@ -1842,6 +1898,7 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
 
 def execute(game_id: str, action: str, data: dict, key: str,
             expected_version: int, instance=DEFAULT_INSTANCE) -> dict:
+    from .recovery import RECOVERABLE_ACTIONS, capture, record
     if action not in VALID_ACTIONS | {"RENT_DICE","NEXT_BANK_AUCTION"}:
         raise GameError("INVALID_ACTION","Acción desconocida",404)
     if not isinstance(key,str) or not 12 <= len(key) <= 128:
@@ -1865,7 +1922,10 @@ def execute(game_id: str, action: str, data: dict, key: str,
         g=_game(conn,game_id)
         if g["state_version"]!=expected_version:
             raise GameError("OUTDATED_PREVIEW","La partida cambió; actualiza la pantalla")
+        checkpoint=capture(conn,g) if action in RECOVERABLE_ACTIONS else None
         _execute(conn,g,action,data,key)
+        if checkpoint is not None:
+            record(conn,g,action,checkpoint)
         conn.execute("UPDATE games SET state_version=state_version+1 WHERE id=?",
                      (game_id,))
         _check_invariants(conn,g)

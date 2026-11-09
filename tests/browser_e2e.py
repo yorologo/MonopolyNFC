@@ -1013,6 +1013,12 @@ def run(scenario=None):
             print("CHROME_JAVASCRIPT_EXCEPTIONS=0")
         finally:
             if cdp is not None:
+                # Chromium debe cerrar sus procesos y vaciar el perfil antes
+                # de que TemporaryDirectory intente eliminarlo.
+                try:
+                    cdp.send("Browser.close")
+                    if browser is not None:browser.wait(timeout=4)
+                except Exception:pass
                 try:cdp.close()
                 except Exception:pass
             for child in (browser,server):

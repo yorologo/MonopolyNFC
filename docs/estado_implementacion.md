@@ -1,5 +1,13 @@
 # Estado de implementación de MonopolyNFC
 
+Actualización 0.11.0: la distribución wheel independiente y la corrección
+acotada de operaciones confirmadas están implementadas. El detalle de
+alcance, evidencia y límites vigentes está en
+[estabilización final](estabilizacion_final_2026-11-09.md). Las auditorías
+anteriores se conservan como registros históricos, incluidos sus pendientes
+al momento de ejecución. NFC físico y certificación de edición siguen
+requiriendo evidencia externa.
+
 ## Modalidades
 
 **DEMO_US_CLASSIC (DRAFT):** catálogo de demostración de 40 casillas,

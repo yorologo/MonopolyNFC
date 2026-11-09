@@ -37,6 +37,7 @@ let readerSession = null;
 let focusedPropertyPosition = null;
 let focusedPlayerId = null;
 let pendingTrade = null;
+let pendingRecovery = null;
 let propertyFilter = "ALL";
 const dicePips = ["", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
 
@@ -74,7 +75,10 @@ async function api(url, { method="GET", body=null, key=null }={}) {
   try { result=await response.json(); } catch {
     throw new Error("El servidor no devolvió una respuesta JSON válida.");
   }
-  if (!response.ok) throw new Error(result.message_es || "Error " + response.status);
+  if (!response.ok) {
+    if(result.code==="ADMIN_AUTH_REQUIRED")server.admin=false;
+    throw new Error(result.message_es || "Error " + response.status);
+  }
   return result;
 }
 function setBusy(value) {
@@ -118,6 +122,7 @@ async function commitAction(action,data,expectedVersion) {
   return await mutate("/api/v1/games/"+encodeURIComponent(g.id)+"/actions",
     {action,data,expected_version:expectedVersion}, result => {
       server.game=result.game;
+      if(action==="REVERSE_OPERATION")server.tab="game";
       if (result.game.pending?.kind==="BUILDING_SHORTAGE" ||
           (result.game.pending?.kind==="AUCTION" &&
            result.game.pending.auction_mode==="BUILDING")) {
@@ -186,6 +191,19 @@ function requiredScans(g,action,data) {
   if(!g.require_player_cards)return [];
   const actor=cardActor(g,action,data);
   const scans=[];
+  if(action==="REVERSE_OPERATION") {
+    const recovery=g.recovery;
+    if(!recovery?.eligible||recovery.id!==data.recovery_id)
+      throw new Error("La corrección cambió; revisa otra vez el historial.");
+    for(const id of recovery.player_ids)
+      addParticipant(id,"Tarjeta de "+playerName(g,id),"player_nfc_tokens",id);
+    for(const pos of recovery.property_positions) {
+      const prop=g.properties.find(p=>p.position===pos);
+      if(prop?.property_tag_id)scans.push({field:"property_nfc_tokens",index:String(pos),
+        kind:"PROPERTY",tagId:prop.property_tag_id,label:"Etiqueta del título: "+prop.name});
+    }
+    return scans;
+  }
   if(actor) {
     const participant=g.players.find(p=>p.id===actor);
     if(!participant?.card_id)throw new Error("El participante no tiene tarjeta NFC asignada.");
@@ -260,7 +278,7 @@ function authorizationPanel() {
   if(!pending || pending.next>=pending.scans.length)return "";
   const scan=pending.scans[pending.next];
   return '<section class="card warn" aria-label="Autorización NFC pendiente">'+
-    '<h2>Autorizar '+html(pending.action)+'</h2>'+
+    '<h2>Autorizar '+html(pending.action==="REVERSE_OPERATION"?"corrección":pending.action)+'</h2>'+
     '<p><strong>Paso '+(pending.next+1)+' de '+pending.scans.length+': '+
     html(scan.label)+'</strong></p>'+
     '<p>Acerca esa tarjeta al teléfono. Después, acerca la siguiente cuando aparezca. '+
@@ -515,12 +533,15 @@ function pendingPanel(g) {
     const item=p.queue?.[0];
     const payer=g.players.find(x=>x.id===item?.payer);
     const creditor=g.players.find(x=>x.id===item?.receiver);
+    const skipped=payer?.status!=="ACTIVE"||creditor?.status!=="ACTIVE";
     return '<div class="action-box"><h2>Siguiente pago de carta</h2>'+
+      (skipped?'<p>Este pago no se realizará porque un participante está eliminado. Se registrará la omisión sin mover dinero.</p>':
       '<p>'+html(payer?.name||"Jugador eliminado")+' debe entregar '+
       money(item?.amount)+' a '+html(creditor?.name||"Jugador eliminado")+
-      '. Se procesa un pago por vez; una deuda debe resolverse antes de continuar.</p>'+
+      '. Se procesa un pago por vez; una deuda debe resolverse antes de continuar.</p>')+
       '<p class="small muted">Restan '+p.queue.length+' pagos por procesar (orden DEMO, no reglamento oficial).</p>'+
-      '<button class="primary full" data-cmd="continue-card">Continuar con el siguiente pago</button></div>';
+      '<button class="primary full" data-cmd="continue-card">'+
+      (skipped?'Registrar pago omitido':'Continuar con el siguiente pago')+'</button></div>';
   }
   if(p.kind==="CARD_SELECT") {
     const cards=g.cards?.[p.deck]||[];
@@ -822,6 +843,7 @@ function renderProperties() {
     '<section class="card"><h2>Catálogo de la partida</h2>'+filterBar+'<div class="list">'+props+'</div></section>';
 }
 const historyNames={
+  OPERATION_REVERSED:"Operación corregida",
   GAME_CREATED:"Partida creada",GAME_STARTED:"Partida iniciada",
   GAME_PAUSE:"Partida pausada",GAME_RESUME:"Partida reanudada",
   GAME_FINISHED:"Partida terminada",TURN_STARTED:"Nuevo turno",
@@ -858,6 +880,7 @@ const historyNames={
 function historySummary(g,event) {
   const d=event.detail||{};
   const parts=[];
+  if(event.kind==="OPERATION_REVERSED"&&d.label)parts.push(d.label);
   if(event.actor_id)parts.push(playerName(g,event.actor_id));
   if(Number.isInteger(d.position)){
     const space=g.board.find(p=>p.position===d.position);
@@ -925,6 +948,12 @@ function renderHistory() {
   return '<div class="eyebrow">Resumen de movimientos</div><h1>Historial</h1>'+
     '<p class="muted">Compras, cobros y autorizaciones ordenados del más reciente al más antiguo. '+
     'Los datos técnicos siguen disponibles y el libro mayor permanece en SQLite.</p>'+
+    (g.recovery?'<section class="card"><h2>Corregir última operación</h2>'+
+      '<p>'+html(g.recovery.label)+'</p>'+
+      (g.recovery.eligible?'<p class="small muted">Revisa los importes antes de confirmar. Se requiere PIN de banquero.</p>':
+        '<p class="small muted">'+html(g.recovery.reason)+'</p>')+
+      '<button class="secondary full" data-cmd="recovery-preview"'+
+      (g.recovery.eligible?'':' disabled')+'>Revisar corrección</button></section>':'')+
     '<div class="card"><div class="list">'+g.history.map(e=>
       '<div class="history-item"><strong>#'+html(e.ordinal)+' · '+
       html(historyNames[e.kind]||e.kind)+'</strong>'+
@@ -1294,7 +1323,22 @@ document.addEventListener("click",async event=>{
     return;
   }
   try {
-    if(cmd==="new-game"||cmd==="new-game-nfc") {
+    if(cmd==="recovery-preview") {
+      const g=server.game, recovery=g?.recovery;
+      if(!recovery?.eligible)throw new Error(recovery?.reason||"No hay una corrección disponible.");
+      if(!server.adminConfigured)throw new Error("Configura el PIN de banquero en Más antes de corregir operaciones.");
+      if(!await ensureAdmin())return;
+      pendingRecovery={gameId:g.id,stateVersion:g.state_version,id:recovery.id};
+      $("#recovery-description").textContent=recovery.label+". Este será el estado después de corregir:";
+      const cash=recovery.cash_changes.map(c=>'<li>'+html(playerName(g,c.player_id))+': '+
+        (c.delta>=0?'recupera ':'devuelve ')+money(Math.abs(c.delta))+'.</li>').join("");
+      $("#recovery-effects").innerHTML=(cash?'<ul>'+cash+'</ul>':'<p>No cambia el efectivo.</p>')+
+        (recovery.material.length?'<ul>'+recovery.material.map(t=>'<li>'+html(t)+'</li>').join("")+'</ul>':'');
+      $("#recovery-accepted").checked=false;
+      $("#recovery-dialog").showModal();
+    } else if(cmd==="recovery-cancel") {
+      $("#recovery-dialog").close();pendingRecovery=null;
+    } else if(cmd==="new-game"||cmd==="new-game-nfc") {
       const id=server.editions.find(x=>x.mode==="DEMO")?.id;
       if(!id)throw new Error("No hay un perfil de demostración validado");
       await mutate("/api/v1/games",{profile_id:id,require_player_cards:cmd==="new-game-nfc"},result=>{
@@ -1467,6 +1511,7 @@ document.addEventListener("input",event=>{
 });
 $("#trade-amount").addEventListener("input",updateTradeCosts);
 $("#trade-dialog").addEventListener("close",()=>{pendingTrade=null;});
+$("#recovery-dialog").addEventListener("close",()=>{pendingRecovery=null;});
 document.addEventListener("submit",async event=>{
   const form=event.target;
   event.preventDefault();
@@ -1476,7 +1521,15 @@ document.addEventListener("submit",async event=>{
     return;
   }
   const data=new FormData(form);
-  if(form.id==="trade-form") {
+  if(form.id==="recovery-form") {
+    const correction=pendingRecovery, g=server.game;
+    if(!correction||!g||correction.gameId!==g.id||correction.stateVersion!==g.state_version||!data.has("accepted")) {
+      tell("La partida cambió o falta aceptar la corrección. Revisa otra vez el historial.",true);
+      return;
+    }
+    $("#recovery-dialog").close();pendingRecovery=null;
+    await run("REVERSE_OPERATION",{recovery_id:correction.id,confirmation:"CORREGIR"});
+  } else if(form.id==="trade-form") {
     const deal=pendingTrade;
     const g=server.game;
     if(!deal || !g || deal.gameId!==g.id || deal.stateVersion!==g.state_version) {

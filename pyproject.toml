@@ -4,10 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "monopoly-nfc"
-version = "0.10.0"
+version = "0.11.0"
 description = "Asistente local para banca de Monopoly físico con NFC"
 requires-python = ">=3.11"
 dependencies = ["Flask==3.1.3", "waitress==3.0.2"]
+
+[project.scripts]
+monopoly-nfc = "monopoly_nfc.cli:main"
+
+[tool.setuptools.package-data]
+monopoly_nfc = ["templates/*.html", "static/*.css", "static/*.mjs",
+                "editions/*.json", "migrations/*.sql", "diagnostic/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

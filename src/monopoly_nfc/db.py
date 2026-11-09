@@ -13,14 +13,29 @@ from pathlib import Path
 from urllib.parse import quote
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_INSTANCE = PROJECT_ROOT / "instance"
-MIGRATIONS_DIR = PROJECT_ROOT / "migrations"
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 DATABASE_NAME = "monopoly.sqlite3"
 MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 
 class DatabaseError(RuntimeError):
     """La BD existente no cumple las garantías declaradas."""
+
+
+def _default_instance() -> Path:
+    configured = os.environ.get("MONOPOLY_NFC_INSTANCE")
+    if configured is not None:
+        path = Path(configured)
+        if not path.is_absolute():
+            raise DatabaseError("MONOPOLY_NFC_INSTANCE debe ser una ruta absoluta")
+        return path
+    # El checkout conserva su instancia; el wheel nunca escribe en site-packages.
+    if Path(__file__).resolve().parent.parent.name == "src" and (PROJECT_ROOT / "pyproject.toml").is_file():
+        return PROJECT_ROOT / "instance"
+    return Path.home() / ".monopoly-nfc"
+
+
+DEFAULT_INSTANCE = _default_instance()
 
 
 def _migrations() -> list[tuple[int, str, str]]:

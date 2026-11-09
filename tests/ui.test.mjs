@@ -84,7 +84,7 @@ const state = () => JSON.parse(storage.get("monopolynfc.nfc-smoke.v1"));
 
 test("simulated UI: explicit write, independent read, reject wrong tag, resumed read", async () => {
   let { elements } = page();
-  await import("../scripts/nfc-smoke/app.mjs?ui-first");
+  await import("../src/monopoly_nfc/diagnostic/app.mjs?ui-first");
 
   assert.equal(elements.write.disabled, true);
   elements.consent.checked = true;
@@ -122,7 +122,7 @@ test("simulated UI: explicit write, independent read, reject wrong tag, resumed 
 
   // Simular navegador reabierto: documento nuevo y estado persistido.
   ({ elements } = page());
-  await import("../scripts/nfc-smoke/app.mjs?ui-reloaded");
+  await import("../src/monopoly_nfc/diagnostic/app.mjs?ui-reloaded");
   assert.ok(elements["read-evidence"].textContent.includes("Primera lectura"));
   elements.reopened.checked = true;
   await elements.read.trigger("click");
@@ -140,7 +140,7 @@ test("simulated UI: explicit write, independent read, reject wrong tag, resumed 
 
 test("visibility loss cancels active listener and never records a read", async () => {
   const { elements, document } = page();
-  await import("../scripts/nfc-smoke/app.mjs?ui-hidden");
+  await import("../src/monopoly_nfc/diagnostic/app.mjs?ui-hidden");
   await elements.read.trigger("click");
   assert.equal(elements.stop.disabled, false);
   const existingRead = state().afterRestartAt;

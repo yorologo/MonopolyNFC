@@ -56,6 +56,27 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Banca virtual de mesa",home)
         self.assertNotIn("cdn.tailwindcss.com",home)
 
+    def test_economic_recovery_requires_banker_and_survives_new_app(self):
+        g=self.create()
+        for name,icon in (('Uno','🚗'),('Dos','🎩')):
+            g=self.action(g,'JOIN',{'name':name,'icon':icon})
+        for action,data in (('START',{}),('ROLL',{'die_a':1,'die_b':2}),('CONFIRM_MOVE',{}),('BUY',{})):
+            g=self.action(g,action,data)
+        args={'action':'REVERSE_OPERATION','data':{'recovery_id':g['recovery']['id'],'confirmation':'CORREGIR'},
+              'expected_version':g['state_version']}
+        path='/api/v1/games/'+g['id']+'/actions'
+        blocked=self.post(path,args)
+        self.assertEqual(blocked.status_code,403)
+        self.assertEqual(blocked.json['code'],'ADMIN_AUTH_REQUIRED')
+        self.assertEqual(self.client.get('/api/v1/games/current').json['game']['players'][0]['balance'],1440)
+        self.app=create_app({'TESTING':True,'INSTANCE_PATH':self.instance})
+        self.client=self.app.test_client()
+        self.csrf=self.client.get('/api/v1/session').json['csrf_token']
+        self.assertEqual(self.post('/api/v1/admin/setup',{'pin':'345678'}).status_code,200)
+        recovered=self.post(path,args)
+        self.assertEqual(recovered.status_code,200,recovered.json)
+        self.assertEqual(recovered.json['game']['players'][0]['balance'],1500)
+
     def test_csrf_origin_rejected_before_game_mutation(self):
         path="/api/v1/games"
         payload={"profile_id":"DEMO_US_CLASSIC"}

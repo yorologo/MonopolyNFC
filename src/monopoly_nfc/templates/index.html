@@ -67,6 +67,19 @@
         <button class="secondary full" type="button" data-cmd="trade-cancel">Cancelar</button>
       </form>
     </dialog>
+    <dialog id="recovery-dialog" class="nfc-result-modal trade-modal" aria-labelledby="recovery-title">
+      <h2 id="recovery-title">Corregir última operación</h2>
+      <p id="recovery-description" class="muted"></p>
+      <div id="recovery-effects"></div>
+      <form id="recovery-form">
+        <label class="inline-check"><input id="recovery-accepted" name="accepted" type="checkbox" required>
+          Revisé los importes y el material que se restaurará.</label>
+        <p class="form-note">Se conserva la operación original y se registra su compensación.
+          En modo NFC se solicitarán las tarjetas afectadas. Después verifica las piezas y títulos.</p>
+        <button class="primary full" type="submit">Confirmar corrección</button>
+        <button class="secondary full" type="button" data-cmd="recovery-cancel">Cancelar</button>
+      </form>
+    </dialog>
     <footer class="footer">Solo dinero ficticio de Monopoly · Datos locales en Termux · Sin conexión a internet requerida</footer>
   </div>
 </body>

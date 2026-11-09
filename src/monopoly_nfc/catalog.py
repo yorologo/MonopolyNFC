@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-PROFILE_DIRECTORY = Path(__file__).resolve().parents[2] / "data" / "editions"
+PROFILE_DIRECTORY = Path(__file__).resolve().parent / "editions"
 ID_RE = re.compile(r"^[A-Z0-9_]{3,64}$")
 ALLOWED_EFFECTS = {
     "MOVE_TO", "MOVE_NEAREST", "MOVE_BACK", "GO_TO_JAIL",

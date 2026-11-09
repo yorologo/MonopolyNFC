@@ -55,6 +55,66 @@ El comando `upgrade-db` valida el esquema anterior, hace primero una
 copia consistente mediante la API de SQLite y aplica las migraciones nuevas.
 Si los checksums o el esquema son inesperados, falla sin sobrescribirlos.
 
+## Instalar un wheel fuera del proyecto
+
+El paquete incluye la interfaz, el catálogo DEMO, las migraciones y el
+ensayo NFC. No necesita el checkout ni `PYTHONPATH` una vez instalado.
+Para construir el wheel desde la raíz del proyecto:
+
+~~~bash
+python -m pip wheel . --wheel-dir dist
+~~~
+
+En otra carpeta, crea un entorno e instala el wheel generado. Si se
+copió también el resto de `dist/`, la instalación puede ser sin red:
+
+~~~bash
+python -m venv .venv
+.venv/bin/python -m pip install --no-index --find-links /ruta/absoluta/dist monopoly-nfc
+.venv/bin/monopoly-nfc init-db
+.venv/bin/monopoly-nfc check
+.venv/bin/monopoly-nfc serve --port 8080
+~~~
+
+Los datos de una instalación wheel se guardan en `~/.monopoly-nfc/`,
+fuera del entorno virtual y de `site-packages`; permanecen al cambiar de
+carpeta o reiniciar el servidor. La instalación editable y el wrapper
+`scripts/manage.py` conservan el `instance/` del checkout actual. No se
+copian ni se migran datos existentes al instalar el paquete.
+
+Para elegir otra instancia, exporta una **ruta absoluta**, con su directorio
+padre existente, antes de ejecutar cualquier comando o arrancar el servidor:
+
+~~~bash
+export MONOPOLY_NFC_INSTANCE="/ruta/privada/monopoly-instance"
+.venv/bin/monopoly-nfc init-db
+.venv/bin/monopoly-nfc check
+.venv/bin/monopoly-nfc serve --port 8080
+~~~
+
+`init-db` crea únicamente la carpeta final con permisos 0700 y la BD con
+0600. Una carpeta o BD existente con permisos amplios se rechaza. La misma
+variable debe mantenerse para `check`, `backup`, `upgrade-db`, `restore-db`
+y `serve`; el lock del servidor también corresponde a esa instancia.
+Las migraciones siguen siendo explícitas: detén el servidor y ejecuta
+`monopoly-nfc upgrade-db` antes de servir una base de una versión anterior.
+El servidor escucha exclusivamente en `127.0.0.1`, tanto en el checkout
+como en el wheel.
+
+Los recursos canónicos se mantienen bajo `src/monopoly_nfc/`:
+`editions/`, `migrations/`, `diagnostic/`, `templates/` y `static/`.
+Para comprobar el artefacto instalado en un entorno virtual nuevo, desde
+fuera del checkout y tras reiniciar un servidor de prueba:
+
+~~~bash
+python -m unittest discover -s tests -p test_distribution.py -v
+~~~
+
+Esta prueba usa únicamente directorios y bases temporales; necesita
+`pip`, `setuptools>=70` y acceso al índice de paquetes o su caché para
+preparar los wheels de las dependencias. La instalación de prueba se
+realiza después sin índice. No valida etiquetas NFC físicas.
+
 ## Cómo empezar una DEMO
 
 1. Abre `http://localhost:8080` y elige **Crear partida DEMO sin NFC**
@@ -169,6 +229,30 @@ pero no acredita la presencia física irrefutable del portador.
 El proceso de restauración utiliza staging, valida integridad, esquemas y
 partidas, y genera un respaldo del estado previo antes del reemplazo.
 
+## Corregir una operación confirmada (0.11.0)
+
+En **Historial → Corregir última operación**, revisa quién recuperará o
+devolverá dinero y cómo deben quedar los títulos y las piezas. Se requiere
+el PIN del banquero; en modo NFC también se solicitan las tarjetas de todos
+los participantes afectados y las etiquetas de propiedad correspondientes.
+Cancelar no modifica la partida. Después de confirmar, reconcilia el
+material físico antes de continuar.
+
+Se corrige únicamente la última operación compatible registrada desde esta
+versión: compras, rentas, deudas, negociaciones, construcción/venta, hipotecas,
+adjudicaciones, cartas, impuestos y movimientos. El movimiento del tercer
+intento de cárcel también conserva su tirada conocida. Confirmar piezas o
+pausar/reanudar permite seguir revisando la corrección; otras acciones
+posteriores la bloquean para no invalidar sus consecuencias.
+
+Las operaciones originales, recibos y asientos se conservan. La compensación
+se añade al mismo libro mayor, de forma atómica, y no puede aplicarse dos
+veces. Una renta o deuda corregida puede volver a pagarse: el motor exige que
+cada pago anterior esté explícitamente compensado. El estado y el historial
+siempre avanzan; no se restaura una copia completa para corregir una jugada.
+Las bancarrotas y las operaciones antiguas sin contexto verificable no se
+revierten. Los respaldos siguen siendo recuperación completa y offline.
+
 ## NFC y diagnóstico
 
 El ensayo de lectura/escritura/relectura de NDEF está accesible en
@@ -268,6 +352,7 @@ node --check src/monopoly_nfc/static/app.mjs
 # Prueba opcional con Chromium REAL, contra una SQLite temporal:
 # Requiere chromium-browser, requests y websockets en Termux.
 python tests/browser_e2e.py
+python tests/browser_recovery.py
 # Partidas completas por controles de Chromium (2–6 jugadores):
 python tests/browser_table_games.py
 # Casos focalizados de interrupción, con fixtures temporales declarados:
@@ -287,6 +372,7 @@ subastas y cartas físicas retenidas.
 
 - [Especificación íntegra v2.0](docs/especificacion_v2.md).
 - [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
+- [Estabilización 0.11.0: correcciones económicas, deudas y distribución](docs/estabilizacion_final_2026-11-09.md).
 - [Auditoría iterativa 0.10.0: continuidad, recuperación y pruebas móviles](docs/auditoria_iterativa_2026-11-09.md).
 - [Correcciones verificadas tras la auditoría](docs/correcciones_auditoria_2026-11-08.md).
 - [Correcciones de la segunda auditoría](docs/correcciones_segunda_auditoria_2026-11-08.md).

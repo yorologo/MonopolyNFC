@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   TOKEN_PATTERN, generateTestToken, isExpectedToken,
   readTextRecord, describeNfcError, publicDiagnostic,
-} from "../scripts/nfc-smoke/nfc.mjs";
+} from "../src/monopoly_nfc/diagnostic/nfc.mjs";
 
 test("test token uses 128 random bits and distinct namespace", () => {
   const token = generateTestToken((buffer) => buffer.fill(0xab));

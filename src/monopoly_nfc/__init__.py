@@ -19,8 +19,8 @@ from .engine import GameError, create_game, current_game, execute, get_game
 from .nfc import (prepare as prepare_nfc, resolve as resolve_nfc,
                   verify as verify_nfc, list_player_cards, list_property_catalog)
 
-APP_VERSION = "0.10.0"
-SMOKE = Path(__file__).resolve().parents[2] / "scripts" / "nfc-smoke"
+APP_VERSION = "0.11.0"
+SMOKE = Path(__file__).resolve().parent / "diagnostic"
 
 
 def _secret(instance: Path) -> str:
@@ -180,6 +180,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         kind=data.get("action")
         if not isinstance(kind,str):
             raise GameError("INVALID_ACTION","Acción no válida",422)
+        if kind=='REVERSE_OPERATION':
+            admin_required()
         if kind=="ABANDON":
             existing=get_game(game_id,instance)
             if existing["status"] in ("ACTIVE","PAUSED"):
