@@ -37,6 +37,8 @@ let readerSession = null;
 let focusedPropertyPosition = null;
 let focusedPlayerId = null;
 let pendingTrade = null;
+let propertyFilter = "ALL";
+const dicePips = ["", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
 
 function tell(message, error=false) {
   notice.textContent = message;
@@ -342,10 +344,32 @@ function tagLine(g) {
   return '<span class="pill warn">DEMO · No verificado para la caja física</span>';
 }
 function top(g) {
+  if (g.status === "ACTIVE" || g.status === "PAUSED") {
+    return '<div class="section-heading game-meta-heading">'+
+      '<span class="eyebrow">Partida · '+html(g.profile.id)+'</span>'+
+      '<div class="row game-meta-pills">'+
+        '<span class="pill neutral">Turno '+html(g.turn_number)+'</span>'+
+        '<span class="pill neutral">v'+html(g.state_version)+'</span>'+
+      '</div></div>';
+  }
   return '<div class="eyebrow">Partida local · '+html(g.profile.id)+'</div>'+
     '<h1>Tu mesa, tu banca.</h1>'+
     '<p class="muted small">Juego físico asistido · Turno '+html(g.turn_number)+
     ' · Versión de estado '+html(g.state_version)+'</p>';
+}
+function playerStrip(g) {
+  if (!g.players || g.players.length < 2) return "";
+  return '<div class="players-carousel" aria-label="Resumen rápido de participantes">'+
+    g.players.map(p =>
+      '<div class="player-chip'+(g.status==="ACTIVE" && p.turn_order===g.turn_order ? " active" : "")+'">'+
+        '<span class="player-chip-icon">'+html(p.icon)+'</span>'+
+        '<div class="player-chip-info">'+
+          '<span class="player-chip-name">'+html(p.name)+'</span>'+
+          '<span class="player-chip-money">'+money(p.balance)+'</span>'+
+        '</div>'+
+      '</div>'
+    ).join("")+
+  '</div>';
 }
 function players(g) {
   return '<div class="list">'+g.players.map(p=>
@@ -357,13 +381,61 @@ function players(g) {
       '<div class="player-money">'+money(p.balance)+'</div></div>'
   ).join("")+'</div>';
 }
+function syncDiceUI() {
+  const selA = $("#die-a");
+  const selB = $("#die-b");
+  if (!selA || !selB) return;
+  const valA = Number(selA.value) || 1;
+  const valB = Number(selB.value) || 1;
+  const total = valA + valB;
+  const isDoubles = valA === valB;
+
+  document.querySelectorAll(".dice-touch-btn").forEach(btn => {
+    const isA = btn.dataset.die === "a";
+    const val = Number(btn.dataset.val);
+    btn.classList.toggle("selected", (isA ? valA : valB) === val);
+  });
+
+  const totalEl = $("#dice-total-display");
+  if (totalEl) {
+    totalEl.className = "dice-total-pill" + (isDoubles ? " doubles" : "");
+    totalEl.innerHTML = '<span>🎲 '+dicePips[valA]+' '+valA+' + '+dicePips[valB]+' '+valB+' = <strong>'+total+'</strong></span>'+
+      (isDoubles ? ' <span class="pill warn">¡DOBLES! ⚡</span>' : '');
+  }
+}
 function fieldsDice(label="Dados físicos",dice=[]) {
   const options=[1,2,3,4,5,6].map(i=>[String(i),String(i)]);
+  const valA = Number(dice[0]) || 1;
+  const valB = Number(dice[1]) || 1;
+  const total = valA + valB;
+  const isDoubles = valA === valB;
+
+  const btnGroup = (die, currentVal) => [1,2,3,4,5,6].map(i =>
+    '<button type="button" class="dice-touch-btn'+(i === currentVal ? " selected" : "")+'" data-die="'+die+'" data-val="'+i+'" aria-label="Dado '+die.toUpperCase()+': '+i+'">'+
+    dicePips[i]+'<span class="die-num">'+i+'</span></button>'
+  ).join("");
+
   return '<form id="dice-form"><strong>'+html(label)+'</strong>'+
-    '<div class="field-row"><div><label for="die-a">Dado 1</label>'+
-    '<select name="die_a" id="die-a">'+choice(options,String(dice[0]))+'</select></div>'+
-    '<div><label for="die-b">Dado 2</label>'+
-    '<select name="die_b" id="die-b">'+choice(options,String(dice[1]))+'</select></div></div>'+
+    '<div class="dice-keypad-container">'+
+      '<div id="dice-total-display" class="dice-total-pill'+(isDoubles ? " doubles" : "")+'">'+
+        '<span>🎲 '+dicePips[valA]+' '+valA+' + '+dicePips[valB]+' '+valB+' = <strong>'+total+'</strong></span>'+
+        (isDoubles ? ' <span class="pill warn">¡DOBLES! ⚡</span>' : '')+
+      '</div>'+
+      '<div class="dice-keypad-row">'+
+        '<div class="dice-keypad-label"><span>Dado 1</span></div>'+
+        '<div class="dice-button-group">'+btnGroup("a", valA)+'</div>'+
+      '</div>'+
+      '<div class="dice-keypad-row">'+
+        '<div class="dice-keypad-label"><span>Dado 2</span></div>'+
+        '<div class="dice-button-group">'+btnGroup("b", valB)+'</div>'+
+      '</div>'+
+    '</div>'+
+    '<div class="field-row hidden">'+
+      '<div><label for="die-a">Dado 1</label>'+
+      '<select name="die_a" id="die-a">'+choice(options,String(valA))+'</select></div>'+
+      '<div><label for="die-b">Dado 2</label>'+
+      '<select name="die_b" id="die-b">'+choice(options,String(valB))+'</select></div>'+
+    '</div>'+
     '<button class="primary full" type="submit">Registrar tirada</button></form>';
 }
 function pendingPanel(g) {
@@ -637,12 +709,14 @@ function renderGame() {
     '<div class="section-heading"><h2>Turno actual</h2>'+tagLine(g)+'</div>'+
     '<div class="row"><div class="player-icon">'+html(me?.icon)+'</div>'+
     '<div><strong>'+html(me?.name||"Sin jugador activo")+'</strong>'+
-    '<div class="muted small">Posición '+html(me?.position)+
+    '<div class="muted small">Casilla '+html(me?.position)+
+    (g.board.find(s=>s.position===me?.position)?' · '+html(g.board.find(s=>s.position===me?.position)?.name):'')+
     (me?.in_jail?" · En cárcel":"")+'</div></div></div>'+
     '<div class="balance">'+money(me?.balance)+
     '<span class="money-unit"> Monopoly</span></div>'+
     '<p class="small muted">Banco: <strong>'+html(g.bank.houses)+'</strong> casas · <strong>'+
     html(g.bank.hotels)+'</strong> hoteles.</p></section>'+
+    playerStrip(g)+
     pendingPhysical(g)+
     '<section class="card">'+
     (g.status==="PAUSED" ?
@@ -666,7 +740,30 @@ function renderProperties() {
   const blocked = g.status!=="ACTIVE";
   const focused=Number.isInteger(focusedPropertyPosition)?
     g.properties.find(p=>p.position===focusedPropertyPosition):null;
-  const props=(focused?[focused]:g.properties).map(p=>{
+  const filters = [
+    ["ALL", "Todos ("+g.properties.length+")"],
+    ["FOR_SALE", "En venta"],
+    ["OWNED", "Compradas"],
+    ["MORTGAGED", "Hipotecadas"],
+    ["STREET", "Calles"],
+    ["RAILROAD", "Estaciones"],
+    ["UTILITY", "Servicios"],
+  ];
+  const filterBar = focused ? "" : '<div class="prop-filter-bar" role="group" aria-label="Filtrar títulos">'+
+    filters.map(([val, label]) =>
+      '<button type="button" class="prop-filter-chip'+(propertyFilter===val ? " active" : "")+'" data-prop-filter="'+val+'">'+
+      html(label)+'</button>'
+    ).join("")+'</div>';
+  const listToRender = focused ? [focused] : g.properties.filter(p => {
+    if (propertyFilter === "FOR_SALE") return p.owner_id === null;
+    if (propertyFilter === "OWNED") return p.owner_id !== null;
+    if (propertyFilter === "MORTGAGED") return p.mortgaged;
+    if (propertyFilter === "STREET") return p.type === "STREET";
+    if (propertyFilter === "RAILROAD") return p.type === "RAILROAD";
+    if (propertyFilter === "UTILITY") return p.type === "UTILITY";
+    return true;
+  });
+  const props=listToRender.map(p=>{
     const owner=playerName(g,p.owner_id);
     const owned=p.owner_id!==null;
     const group=p.type==="STREET"?g.properties.filter(x=>x.group===p.group):[p];
@@ -722,7 +819,7 @@ function renderProperties() {
           '<div><button class="secondary" data-cmd="trade-jail-card" data-card-id="'+
           html(c.card_id)+'">Negociar esta carta</button></div>':"")+
         '</div></div>').join("")+'</div></section>':"")+
-    '<section class="card"><h2>Catálogo de la partida</h2><div class="list">'+props+'</div></section>';
+    '<section class="card"><h2>Catálogo de la partida</h2>'+filterBar+'<div class="list">'+props+'</div></section>';
 }
 const historyNames={
   GAME_CREATED:"Partida creada",GAME_STARTED:"Partida iniciada",
@@ -1166,10 +1263,28 @@ document.addEventListener("click",async event=>{
   const tab=event.target.closest("[data-tab]");
   if(tab){
     stopNfc();
-    // Cambiar de sección cancela las credenciales parciales; nunca
-    // arrastrar una autorización J/P a una operación diferente.
     pendingAuthorization=null;
+    if(tab.dataset.tab==="properties") propertyFilter="ALL";
     server.tab=tab.dataset.tab;render();return;
+  }
+  const dieBtn = event.target.closest("[data-die]");
+  if (dieBtn) {
+    const die = dieBtn.dataset.die;
+    const val = dieBtn.dataset.val;
+    const sel = $(die === "a" ? "#die-a" : "#die-b");
+    if (sel) {
+      sel.value = val;
+      sel.dispatchEvent(new Event("input", { bubbles: true }));
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    syncDiceUI();
+    return;
+  }
+  const filterBtn = event.target.closest("[data-prop-filter]");
+  if (filterBtn) {
+    propertyFilter = filterBtn.dataset.propFilter;
+    render();
+    return;
   }
   const button=event.target.closest("[data-cmd]");
   if(!button||server.busy)return;
@@ -1332,6 +1447,10 @@ document.addEventListener("change",event=>{
     updateTradeCosts();
     return;
   }
+  if(event.target.id==="die-a"||event.target.id==="die-b") {
+    syncDiceUI();
+    return;
+  }
   if(event.target.id==="tag-kind") {
     nfcKind=event.target.value;
     render();
@@ -1342,6 +1461,9 @@ document.addEventListener("change",event=>{
     try{localStorage.setItem("monopolynfc.theme",themePreference);}catch{}
     applyTheme();
   }
+});
+document.addEventListener("input",event=>{
+  if(event.target.id==="die-a"||event.target.id==="die-b") syncDiceUI();
 });
 $("#trade-amount").addEventListener("input",updateTradeCosts);
 $("#trade-dialog").addEventListener("close",()=>{pendingTrade=null;});
