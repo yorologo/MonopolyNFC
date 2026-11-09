@@ -7,6 +7,7 @@ import hashlib
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
@@ -92,6 +93,213 @@ class ClassicRegressionTests(unittest.TestCase):
                          (position,self.game["players"][idx]["id"]))
         finally:conn.close()
         self.game=get_game(self.game["id"],self.instance)
+
+    def test_late_rent_debt_payment_preserves_next_players_roll(self):
+        g=self.start(players=3)
+        debtor,creditor,_=[p['id'] for p in g['players']]
+        self.fixture_owner(3,creditor)
+        self.fixture_owner(24,debtor)
+        self.fixture_spend(debtor,0)
+        self.act('ROLL',die_a=1,die_b=2)
+        self.act('CONFIRM_MOVE')
+        claim=self.game['claims'][0]
+        self.act('END_TURN')
+        self.act('CLAIM_RENT',claim_id=claim['id'],player_id=creditor)
+        self.act('MORTGAGE',position=24)
+        self.act('PAUSE')
+        self.game=get_game(g['id'],self.instance)
+        self.act('RESUME')
+        self.act('PAY_DEBT',debt_id=self.game['debts'][0]['id'])
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.assertEqual(self.game['turn_order'],1)
+        self.act('ROLL',die_a=1,die_b=2)
+        self.assertEqual(self.game['pending']['player_id'],creditor)
+
+    def test_late_rent_bankruptcy_does_not_skip_creditors_turn(self):
+        g=self.start(players=3)
+        debtor,creditor,_=[p['id'] for p in g['players']]
+        self.fixture_owner(3,creditor)
+        self.fixture_spend(debtor,0)
+        self.act('ROLL',die_a=1,die_b=2)
+        self.act('CONFIRM_MOVE')
+        claim=self.game['claims'][0]
+        self.act('END_TURN')
+        self.act('CLAIM_RENT',claim_id=claim['id'],player_id=creditor)
+        self.act('BANKRUPTCY',player_id=debtor,confirmation='QUIEBRA')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.act('ROLL',die_a=1,die_b=2)
+        self.assertEqual(self.game['pending']['player_id'],creditor)
+
+    def test_building_shortage_withdrawal_preserves_unrolled_turn(self):
+        self.start(players=3)
+        owner,_=self.shortage_fixture()
+        self.act('BUY_BUILDING',position=1)
+        self.act('WITHDRAW_BUILDING_REQUEST',player_id=owner,position=1)
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.act('ROLL',die_a=1,die_b=2)
+
+    def test_building_shortage_fixed_sale_preserves_unrolled_turn(self):
+        self.start(players=3)
+        self.shortage_fixture()
+        self.act('BUY_BUILDING',position=1)
+        self.act('RESOLVE_BUILDING_SHORTAGE',confirmation='SIN COMPETENCIA')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.act('ROLL',die_a=1,die_b=2)
+
+    def test_building_shortage_auction_preserves_unrolled_turn(self):
+        self.start(players=3)
+        _,rival=self.shortage_fixture()
+        self.act('BUY_BUILDING',position=1)
+        self.act('BUILDING_REQUEST',player_id=rival,position=6)
+        self.act('RESOLVE_BUILDING_SHORTAGE',confirmation='ABRIR SUBASTA')
+        self.act('BID',player_id=rival,amount=1)
+        self.act('CLOSE_AUCTION')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.act('ROLL',die_a=1,die_b=2)
+
+    def test_building_shortage_no_bids_preserves_unrolled_turn(self):
+        self.start(players=3)
+        _,rival=self.shortage_fixture()
+        self.act('BUY_BUILDING',position=1)
+        self.act('BUILDING_REQUEST',player_id=rival,position=6)
+        self.act('RESOLVE_BUILDING_SHORTAGE',confirmation='ABRIR SUBASTA')
+        self.act('CLOSE_AUCTION')
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.assertEqual(self.game['bank']['houses'],1)
+
+    def test_building_shortage_after_roll_preserves_end_and_doubles(self):
+        self.start(players=3)
+        self.shortage_fixture()
+        self.act('ROLL',die_a=1,die_b=1)
+        self.act('CONFIRM_MOVE')
+        self.act('CHOOSE_CARD',card_id='CC-02')
+        self.act('BUY_BUILDING',position=1)
+        self.act('RESOLVE_BUILDING_SHORTAGE',confirmation='SIN COMPETENCIA')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.assertEqual(self.game['turn_state'],'READY_END')
+        self.assertTrue(self.game['extra_roll'])
+        self.act('END_TURN')
+        self.assertEqual(self.game['turn_order'],0)
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+
+    def test_jail_third_roll_debt_consumes_roll_after_payment_and_movement(self):
+        g=self.start(players=3)
+        debtor=g['players'][0]['id']
+        self.fixture_owner(24,debtor)
+        self.fixture_spend(debtor,0)
+        conn=connect(self.instance)
+        try:
+            conn.execute('UPDATE game_players SET in_jail=1,jail_attempts=2,position=10 WHERE id=?',
+                         (debtor,))
+        finally:conn.close()
+        self.game=get_game(g['id'],self.instance)
+        self.act('JAIL_ROLL',die_a=1,die_b=2)
+        self.act('MORTGAGE',position=24)
+        self.act('PAY_DEBT',debt_id=self.game['debts'][0]['id'])
+        self.act('CONFIRM_MOVE')
+        self.act('OPEN_AUCTION')
+        self.act('CLOSE_AUCTION')
+        self.assertEqual(self.game['players'][0]['position'],13)
+        self.assertFalse(self.game['players'][0]['in_jail'])
+        self.assertEqual(self.game['turn_state'],'READY_END')
+        self.act('END_TURN')
+        self.assertEqual(self.game['turn_order'],1)
+
+    def test_late_rent_chain_bankruptcies_and_bank_auction_keep_next_roll(self):
+        g=self.start(players=4)
+        debtor,next_player,creditor,buyer=[p['id'] for p in g['players']]
+        self.fixture_owner(3,debtor)
+        self.act('MORTGAGE',position=3)
+        self.fixture_spend(debtor,0)
+        self.fixture_owner(12,creditor)
+        self.fixture_spend(creditor,0)
+        self.fixture_position(1)
+        self.act('ROLL',die_a=5,die_b=6)
+        self.act('CONFIRM_MOVE')
+        claim=self.game['claims'][0]
+        self.act('END_TURN')
+        self.act('TRADE',position=12,buyer_id=buyer,amount=1,
+                 seller_accepted=True,buyer_accepted=True)
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.act('CLAIM_RENT',claim_id=claim['id'],player_id=creditor)
+        self.act('BANKRUPTCY',player_id=debtor,confirmation='QUIEBRA')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.assertEqual(self.game['debts'][0]['amount'],3)
+        self.act('BANKRUPTCY',player_id=creditor,confirmation='QUIEBRA')
+        self.act('CONFIRM_PHYSICAL',physical_id=self.game['physical_actions'][0]['id'])
+        self.act('NEXT_BANK_AUCTION')
+        self.game=get_game(g['id'],self.instance)
+        self.act('CLOSE_AUCTION')
+        self.assertEqual(self.game['turn_state'],'AWAITING_ROLL')
+        self.act('ROLL',die_a=1,die_b=2)
+        self.assertEqual(self.game['pending']['player_id'],next_player)
+
+    def test_correct_roll_changes_only_preview_until_confirmation(self):
+        self.start()
+        self.act('ROLL',die_a=1,die_b=1)
+        self.act('CORRECT_ROLL',die_a=1,die_b=2)
+        self.assertEqual(self.game['pending']['destination'],3)
+        self.assertEqual(self.game['players'][0]['position'],0)
+        self.assertEqual([p['balance'] for p in self.game['players']],[1500,1500])
+        self.assertFalse(self.game['extra_roll'])
+        self.assertEqual(self.game['consecutive_doubles'],0)
+        self.act('CONFIRM_MOVE')
+        self.assertEqual(self.game['players'][0]['position'],3)
+        self.reject('GAME_LOCKED','CORRECT_ROLL',die_a=3,die_b=3)
+
+    def test_correct_roll_restores_previous_doubles_and_can_reverse_third_double(self):
+        self.start()
+        self.act('ROLL',die_a=1,die_b=1)
+        self.act('CONFIRM_MOVE')
+        self.act('CHOOSE_CARD',card_id='CC-02')
+        self.act('END_TURN')
+        self.act('ROLL',die_a=2,die_b=2)
+        self.act('CONFIRM_MOVE')
+        self.act('OPEN_AUCTION')
+        self.act('CLOSE_AUCTION')
+        self.act('END_TURN')
+        self.act('ROLL',die_a=1,die_b=2)
+        self.act('CORRECT_ROLL',die_a=6,die_b=6)
+        self.assertTrue(self.game['pending']['direct_jail'])
+        self.assertEqual(self.game['pending']['destination'],10)
+        self.game=get_game(self.game['id'],self.instance)
+        self.act('CORRECT_ROLL',die_a=1,die_b=2)
+        self.assertFalse(self.game['pending']['direct_jail'])
+        self.assertEqual(self.game['pending']['destination'],9)
+        self.act('CORRECT_ROLL',die_a=4,die_b=4)
+        self.act('CONFIRM_MOVE')
+        self.assertTrue(self.game['players'][0]['in_jail'])
+        self.assertFalse(self.game['extra_roll'])
+
+    def test_correct_roll_invalid_and_legacy_preview_fail_without_mutation(self):
+        self.start()
+        self.reject('GAME_LOCKED','CORRECT_ROLL',die_a=1,die_b=2)
+        self.act('ROLL',die_a=1,die_b=2)
+        for value in (0,7,True,1.5,'2'):
+            self.reject('INVALID_INPUT','CORRECT_ROLL',die_a=value,die_b=2)
+        conn=connect(self.instance)
+        try:
+            preview=dict(self.game['pending'])
+            preview.pop('roll',None)
+            conn.execute('UPDATE games SET pending_json=? WHERE id=?',
+                         (json.dumps(preview),self.game['id']))
+        finally:conn.close()
+        self.game=get_game(self.game['id'],self.instance)
+        self.reject('ROLL_CORRECTION_UNAVAILABLE','CORRECT_ROLL',die_a=1,die_b=1)
+
+    def test_correct_roll_salary_paid_once_and_nfc_still_required_for_move(self):
+        self.start(cards=True)
+        self.fixture_position(39)
+        self.act('ROLL',die_a=1,die_b=1)
+        self.act('CORRECT_ROLL',die_a=1,die_b=2)
+        self.assertEqual(self.game['players'][0]['balance'],1500)
+        self.reject('NFC_CARD_REQUIRED','CONFIRM_MOVE')
+        self.act('CONFIRM_MOVE',nfc_token=self.tokens[0]['payload'])
+        self.assertEqual(self.game['players'][0]['balance'],1700)
+        self.assertEqual(self.game['players'][0]['position'],2)
 
     def test_high_bid_rejected_before_settlement(self):
         g=self.start()
@@ -471,7 +679,7 @@ class ClassicRegressionTests(unittest.TestCase):
         self.assertEqual(self.game["debts"],[])
         self.assertEqual(len([h for h in self.game["history"]
                               if h["kind"]=="BANKRUPTCY_UNPAID"]),2)
-        with connect(self.instance) as conn:
+        with closing(connect(self.instance)) as conn, conn:
             statuses=[row["status"] for row in conn.execute(
                 "SELECT status FROM debts WHERE game_id=?",(game["id"],))]
         self.assertEqual(statuses,["BANKRUPTCY_RESOLVED"]*2)
@@ -567,7 +775,7 @@ class ClassicRegressionTests(unittest.TestCase):
         debtor=game["players"][0]["id"]
         self.fixture_owner(3,debtor)
         self.fixture_spend(debtor,0)
-        with connect(self.instance) as conn:
+        with closing(connect(self.instance)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             for i in (1,2):
                 conn.execute("""INSERT INTO debts
@@ -590,7 +798,7 @@ class ClassicRegressionTests(unittest.TestCase):
         game=self.start(players=3,cards=True)
         debtor=game["players"][0]["id"]
         self.fixture_spend(debtor,0)
-        with connect(self.instance) as conn:
+        with closing(connect(self.instance)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             for i in (1,2):
                 conn.execute("""INSERT INTO debts
@@ -623,7 +831,7 @@ class ClassicRegressionTests(unittest.TestCase):
         self.fixture_owner(3,a)
         entries=[(1,1,a),(3,2,a)]
         entries.extend((pos,3,b) for pos in (6,8,9,11,13,14,16,18,19))
-        with connect(self.instance) as db:
+        with closing(connect(self.instance)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             for pos,level,owner in entries:
                 db.execute("UPDATE game_properties SET owner_id=?,level=? WHERE game_id=? AND position=?",
@@ -659,7 +867,7 @@ class ClassicRegressionTests(unittest.TestCase):
         a,b=[p["id"] for p in game["players"]]
         entries=[(1,1,a),(3,2,a)]
         entries.extend((pos,3,b) for pos in (6,8,9,11,13,14,16,18,19))
-        with connect(self.instance) as db:
+        with closing(connect(self.instance)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             for pos,level,owner in entries:
                 db.execute("UPDATE game_properties SET owner_id=?,level=? WHERE game_id=? AND position=?",
@@ -897,7 +1105,7 @@ class ClassicRegressionTests(unittest.TestCase):
         a,b=[p["id"] for p in game["players"]]
         entries=[(1,1,a),(3,2,a)]
         entries.extend((pos,3,b) for pos in (6,8,9,11,13,14,16,18,19))
-        with connect(self.instance) as db:
+        with closing(connect(self.instance)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             for pos,level,owner in entries:
                 db.execute("""UPDATE game_properties SET owner_id=?,level=?
@@ -963,7 +1171,7 @@ class ClassicRegressionTests(unittest.TestCase):
         game=self.start()
         first,second=self.shortage_fixture()
         self.act("BUY_BUILDING",position=1)
-        with connect(self.instance) as conn:
+        with closing(connect(self.instance)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             old={"kind":"BUILDING_SHORTAGE","building_kind":"HOUSE",
                  "requests":{first:1},"request_order":[first],"stock":1}
@@ -973,7 +1181,7 @@ class ClassicRegressionTests(unittest.TestCase):
         self.act("BUILDING_REQUEST",player_id=second,position=6)
         self.assertEqual(len(self.game["pending"]["building_orders"]),2)
         self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
-        with connect(self.instance) as conn:
+        with closing(connect(self.instance)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             old_auction=dict(self.game["pending"])
             old_auction.pop("building_orders")

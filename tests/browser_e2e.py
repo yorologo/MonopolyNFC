@@ -76,11 +76,16 @@ class CDP:
 
     def click(self,selector):
         eventually(lambda:self.eval(f"""(()=>{{const b=document.querySelector({json.dumps(selector)});
-            return Boolean(b && !b.disabled);}})()"""),"botón listo "+selector)
+            return Boolean(b && !b.disabled && b.getClientRects().length);}})()"""),"botón listo "+selector)
         result=self.eval(f"""(()=>{{const b=document.querySelector({json.dumps(selector)});
             if(!b) return "not_found";
-            if(b.disabled)return "disabled";b.click();return "clicked";}})()""")
-        assert result=="clicked",(selector,result)
+            if(b.disabled)return "disabled";
+            b.scrollIntoView({{block:"center",inline:"nearest",behavior:"instant"}});
+            const r=b.getBoundingClientRect();
+            return {{x:r.x+r.width/2,y:r.y+r.height/2}};}})()""")
+        assert isinstance(result,dict),(selector,result)
+        self.send('Input.dispatchMouseEvent',dict(type='mousePressed',button='left',clickCount=1,**result))
+        self.send('Input.dispatchMouseEvent',dict(type='mouseReleased',button='left',clickCount=1,**result))
 
     def fill(self,selector,value):
         result=self.eval(f"""(()=>{{const e=document.querySelector({json.dumps(selector)});
@@ -110,7 +115,7 @@ class CDP:
         self.ws.close()
 
 
-def run():
+def run(scenario=None):
     with tempfile.TemporaryDirectory(prefix="monopolynfc-e2e-") as temp:
         base=Path(temp)
         instance=base/"instance"
@@ -180,6 +185,10 @@ def run():
             width=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
             assert width["scroll"]<=width["inner"]+3,width
             print("MOBILE_WIDTH=PASS",width)
+            if scenario is not None:
+                scenario(cdp,url,instance)
+                assert not cdp.exceptions,cdp.exceptions
+                return
 
             # Selección por nombre/color, escritura NFC automática al acercar
             # la etiqueta y verificación de relectura. El hardware se SIMULA.
@@ -208,7 +217,7 @@ def run():
                        "catálogo de los 28 títulos")
             assert cdp.eval('Boolean(document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"] .nfc-title-color\'))')
             assert cdp.eval('!Boolean(document.querySelector("#tag-position"))')
-            assert '#9c634a' in cdp.eval('document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"] .nfc-title-color\').getAttribute("style")')
+            assert cdp.eval('getComputedStyle(document.querySelector(\'[data-cmd=nfc-select-title][data-pos="1"] .nfc-title-color\')).backgroundColor')=='rgb(156, 99, 74)', 'La franja marrón no se pinta con la política CSP real'
             mobile=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
             assert mobile["scroll"]<=mobile["inner"]+3,("NFC catalog overflow",mobile)
             cdp.click('[data-cmd=nfc-select-title][data-pos="1"]')
@@ -262,11 +271,30 @@ def run():
             eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
                        "partida iniciada")
             print("START_GAME=PASS")
-            cdp.fill("#die-a","1")
-            cdp.fill("#die-b","2")
+            for viewport_width in (320,390):
+                cdp.send('Emulation.setDeviceMetricsOverride',{
+                    'width':viewport_width,'height':844,'deviceScaleFactor':2,'mobile':True})
+                cdp.eval('window.scrollTo({top:0,behavior:"instant"})')
+                initial_action=cdp.eval('({action:document.querySelector("#dice-form button").getBoundingClientRect().bottom,nav:document.querySelector("#bottom-nav").getBoundingClientRect().top})')
+                assert initial_action['action']<=initial_action['nav'],('La tirada requiere desplazar la pantalla inicial',viewport_width,initial_action)
+            print('PRIMARY_ROLL_VISIBLE_AT_320_AND_390=PASS')
+            cdp.fill("#die-a","6")
+            cdp.fill("#die-b","6")
             cdp.submit("#dice-form")
             eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=confirm-move]"))'),
                        "confirmación movimiento")
+            assert cdp.eval('Boolean(document.querySelector("#roll-correction"))'), 'No se puede corregir una tirada antes de mover'
+            cdp.click('#roll-correction summary')
+            cdp.fill('#die-a','1')
+            cdp.fill('#die-b','2')
+            cdp.submit('#dice-form')
+            eventually(lambda:requests.get(url+'/api/v1/games/current',timeout=3)
+                       .json()['game']['pending']['destination']==3,'tirada corregida')
+            preview=requests.get(url+'/api/v1/games/current',timeout=3).json()['game']
+            assert preview['players'][0]['position']==0
+            assert preview['players'][0]['balance']==1500
+            assert not preview['extra_roll']
+            print('CORRECT_DICE_BEFORE_MOVE_NO_MONEY_OR_POSITION_CHANGE=PASS')
             cdp.click("[data-cmd=confirm-move]")
             eventually(lambda:cdp.eval('Boolean(document.querySelector("[data-cmd=buy]"))'),
                        "decisión compra")
@@ -285,6 +313,9 @@ def run():
             cdp.click('[data-tab=properties]')
             eventually(lambda:cdp.eval('document.querySelectorAll(".property").length===28'),
                        "28 títulos")
+            assert cdp.eval('getComputedStyle(document.querySelector(".color-swatch[data-property-group=BROWN]")).backgroundColor')=='rgb(156, 99, 74)'
+            assert not cdp.eval('Boolean(document.querySelector(\'[data-cmd=buy-building][data-pos="3"]\'))'), 'Ofrece construir sin tener el grupo'
+            assert '$30' in cdp.eval('document.querySelector(\'[data-cmd=mortgage][data-pos="3"]\').innerText')
             width=cdp.eval('({inner:window.innerWidth,scroll:document.body.scrollWidth})')
             assert width["scroll"]<=width["inner"]+3,("properties overflow",width)
             # Hipotecar y levantar en la interfaz; ninguna operación debe
@@ -452,7 +483,11 @@ def run():
             };""")
             cdp.eval('window.__holdNextNfc()')
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
+            cdp.fill('#new-name','Nombre antes de escanear')
+            cdp.fill('#new-icon','🚢')
             cdp.click('[data-cmd=scan-player]')
+            assert cdp.eval('document.querySelector("#new-name").value')=='Nombre antes de escanear'
+            assert cdp.eval('document.querySelector("#new-icon").value')=='🚢'
             eventually(lambda:cdp.eval('window.__heldNfcPending'),
                        "tarjeta J leída, resolución pendiente")
             assert cdp.eval('Boolean(document.querySelector("[data-cmd=nfc-stop]"))')
@@ -464,8 +499,11 @@ def run():
             assert not cdp.eval('document.body.innerText.includes("Tarjeta NFC leída para el participante actual")')
             assert cdp.eval('document.querySelector("#join-form button[type=submit]").disabled')
             assert not cdp.eval('Boolean(document.querySelector("[data-cmd=nfc-stop]"))')
+            assert cdp.eval('document.querySelector("#new-name").value')=='Nombre antes de escanear'
             print("NFC_REGISTRATION_CANCELLED_HTTP_RESPONSE_IGNORED=PASS")
             for i,(label,icon) in enumerate((("Nueva persona 1","🚢"),("Nueva persona 2","🐕"))):
+                cdp.fill("#new-name",label)
+                cdp.fill("#new-icon",icon)
                 if i==0:
                     cdp.eval("window.__testCardText="+json.dumps(title_card["payload"]))
                     before=cdp.eval("window.__testNfcScanCalls")
@@ -482,12 +520,14 @@ def run():
                 eventually(lambda:cdp.eval(
                     'document.body.innerText.includes("Tarjeta NFC leída para el participante actual")'),
                     "lectura NFC simulada "+str(i+1))
-                cdp.fill("#new-name",label)
-                cdp.fill("#new-icon",icon)
+                assert cdp.eval('document.querySelector("#new-name").value')==label
+                assert cdp.eval('document.querySelector("#new-icon").value')==icon
                 cdp.submit("#join-form")
                 eventually(lambda i=i:cdp.eval(
                     f'document.querySelectorAll(".player").length==={i+1}'),
                     "alta con tarjeta "+str(i+1))
+                assert cdp.eval('document.querySelector("#new-name").value')==''
+            print('NFC_REGISTRATION_DRAFT_PRESERVED_AND_RESET=PASS')
             cdp.click('[data-cmd=start-game]')
             eventually(lambda:cdp.eval('Boolean(document.querySelector("#dice-form"))'),
                        "juego NFC iniciado")
@@ -681,6 +721,8 @@ def run():
             # Escasez real: 2 jugadores, 3 unidades solicitadas,
             # solo 2 casas en banco. El mismo participante pide 2 piezas.
             cdp.click("[data-cmd=physical]")
+            eventually(lambda:not requests.get(url+'/api/v1/games/current',timeout=3)
+                       .json()['game']['physical_actions'],'material confirmado antes del fixture')
             fixture=db_connect(instance)
             try:
                 fixture.execute("BEGIN IMMEDIATE")
@@ -704,6 +746,13 @@ def run():
             cdp.eval(fake_reader)
             cdp.eval('window.confirm=()=>true')
             cdp.click('[data-tab=properties]')
+            assert '$50' in cdp.eval('document.querySelector(\'[data-cmd=buy-building][data-pos="1"]\').innerText')
+            assert not cdp.eval('Boolean(document.querySelector(\'[data-cmd=buy-building][data-pos="3"]\'))')
+            assert not cdp.eval('Boolean(document.querySelector(\'[data-cmd=mortgage][data-pos="1"]\'))')
+            assert not cdp.eval('Boolean(document.querySelector(\'[data-cmd=trade][data-pos="1"]\'))')
+            assert not cdp.eval('Boolean(document.querySelector(\'[data-cmd=sell-building][data-pos="1"]\'))')
+            assert cdp.eval('Boolean(document.querySelector(\'[data-cmd=sell-building][data-pos="3"]\'))')
+            print('PROPERTY_ACTIONS_RESPECT_GROUP_LEVELS_AND_SHOW_COSTS=PASS')
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[0]["payload"]))
             cdp.click('[data-cmd=buy-building][data-pos="1"]')
             eventually(lambda:cdp.eval(

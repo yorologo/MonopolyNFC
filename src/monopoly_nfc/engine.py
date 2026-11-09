@@ -22,7 +22,7 @@ from .rules import (
 
 ICONS = ["🚗","🎩","🐈","🚢","🐕","🧵","👢","🚂","🦆","🦖","🐎","🛞"]
 VALID_ACTIONS = {
-    "JOIN", "START", "ROLL", "CONFIRM_MOVE", "END_TURN", "BUY",
+    "JOIN", "START", "ROLL", "CORRECT_ROLL", "CONFIRM_MOVE", "END_TURN", "BUY",
     "OPEN_AUCTION", "BID", "CLOSE_AUCTION", "CLAIM_RENT",
     "PAY_DEBT", "BUY_BUILDING", "SELL_BUILDING", "LIQUIDATE_GROUP",
     "MORTGAGE", "UNMORTGAGE", "TRADE", "CHOOSE_CARD",
@@ -158,6 +158,22 @@ def _transfer(conn: sqlite3.Connection, g: dict, event_id: str,
 
 
 def _pending(conn: sqlite3.Connection, g: dict, value: dict | None, state: str = "READY_END") -> None:
+    previous = json.loads(g["pending_json"]) if g["pending_json"] else None
+    resume = (previous or {}).get("resume_turn_state")
+    if value and value["kind"] == "MOVE_CONFIRM":
+        resume = None
+    if (not previous and value and value["kind"] in {"DEBT", "BUILDING_SHORTAGE"}
+            and g["turn_state"] in {"AWAITING_ROLL", "READY_END"}):
+        resume = g["turn_state"]
+    if resume:
+        if value is not None:
+            value = dict(value, resume_turn_state=resume)
+        elif state == "READY_END":
+            # Una interrupción no consume la tirada de un jugador que sigue activo.
+            active = conn.execute("""SELECT turn_order FROM game_players
+                WHERE game_id=? AND status='ACTIVE'""", (g["id"],)).fetchall()
+            if len(active)>1 and any(p["turn_order"]==g["turn_order"] for p in active):
+                state = resume
     conn.execute("UPDATE games SET pending_json=?, turn_state=? WHERE id=?",
                  (_json(value) if value is not None else None, state, g["id"]))
 
@@ -431,7 +447,7 @@ def _move(conn: sqlite3.Connection, g: dict, player: dict, destination: int,
           *, origin: int | None = None, salary: bool = False,
           direct_jail: bool = False, dice_total: int = 0,
           modifier: int = 1, utility_multiplier: int | None = None,
-          depth: int = 0, reason: str = "DICE") -> None:
+          depth: int = 0, reason: str = "DICE", roll: dict | None = None) -> None:
     start = player["position"] if origin is None else origin
     pending = {
         "kind": "MOVE_CONFIRM", "player_id": player["id"],
@@ -441,6 +457,8 @@ def _move(conn: sqlite3.Connection, g: dict, player: dict, destination: int,
         "utility_multiplier": utility_multiplier,
         "depth": depth, "reason": reason,
     }
+    if roll is not None:
+        pending["roll"] = roll
     _pending(conn, g, pending, "MOVE_CONFIRM")
     _event(conn, g, "MOVEMENT_STARTED", player["id"], pending)
 
@@ -938,30 +956,45 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
                         "Confirma primero los cambios físicos pendientes")
     pending = json.loads(g["pending_json"]) if g["pending_json"] else None
 
-    if action == "ROLL":
-        _no_pending(g)
-        if g["turn_state"] != "AWAITING_ROLL":
-            raise GameError("GAME_LOCKED", "Termina/resuelve el turno antes de lanzar")
+    if action in ("ROLL", "CORRECT_ROLL"):
+        if action == "CORRECT_ROLL":
+            preview = _get_pending(g, "MOVE_CONFIRM")
+            if preview["reason"] not in {"DICE", "THIRD_DOUBLE"} or "roll" not in preview:
+                raise GameError("ROLL_CORRECTION_UNAVAILABLE",
+                    "Solo se corrigen dados registrados en esta versión antes de confirmar el movimiento")
+            previous_doubles = preview["roll"]["previous_doubles"]
+        else:
+            _no_pending(g)
+            if g["turn_state"] != "AWAITING_ROLL":
+                raise GameError("GAME_LOCKED", "Termina/resuelve el turno antes de lanzar")
+            previous_doubles = g["consecutive_doubles"]
         current = _current(conn, g)
         if current["in_jail"]:
             raise GameError("JAIL_DECISION", "Elige cómo salir de la cárcel")
         a, b = _strict_int(data, "die_a", 1, 6), _strict_int(data, "die_b", 1, 6)
-        _expired_rents(conn, g, current["id"])
+        if action == "ROLL":
+            _expired_rents(conn, g, current["id"])
         if conn.execute("SELECT 1 FROM debts WHERE game_id=? AND status='OPEN'", (g["id"],)).fetchone():
             raise GameError("DEBT_DUE", "Existen deudas exigibles sin resolver")
         double = a == b
-        if double and g["consecutive_doubles"] == 2:
+        roll = {"dice": [a, b], "previous_doubles": previous_doubles}
+        if action == "CORRECT_ROLL":
+            _event(conn, g, "DICE_CORRECTED", current["id"],
+                   {"dice": [a, b], "previous_dice": preview["roll"]["dice"]})
+        if double and previous_doubles == 2:
+            conn.execute("UPDATE games SET consecutive_doubles=2,extra_roll=0 WHERE id=?",
+                         (g["id"],))
             _event(conn, g, "THIRD_DOUBLE_JAIL", current["id"], {"dice": [a, b]})
-            _move(conn, g, current, 10, direct_jail=True, reason="THIRD_DOUBLE")
+            _move(conn, g, current, 10, direct_jail=True, reason="THIRD_DOUBLE", roll=roll)
         else:
             conn.execute("""UPDATE games SET consecutive_doubles=?,extra_roll=?
                             WHERE id=?""",
-                         (g["consecutive_doubles"]+1 if double else 0,
+                         (previous_doubles+1 if double else 0,
                           int(double), g["id"]))
             _event(conn, g, "DICE_ROLLED", current["id"], {"dice": [a, b]})
             dest = (current["position"] + a + b) % 40
             _move(conn, g, current, dest, salary=passing_go(current["position"], dest),
-                  dice_total=a+b, reason="DICE")
+                  dice_total=a+b, reason="DICE", roll=roll)
         return
 
     if action == "JAIL_PAY" or action == "JAIL_CARD":
@@ -1799,10 +1832,9 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             _pending(conn,g,None)
             return
         positions=p["positions"]
-        _open_auction(conn,g,positions[0])
-        conn.execute("UPDATE games SET pending_json=? WHERE id=?",
-                     (_json({"kind":"AUCTION","auction_id":_get_pending(_game(conn,g["id"]))["auction_id"],
-                             "position":positions[0],"queue_rest":positions[1:]}),g["id"]))
+        auction_id=_open_auction(conn,g,positions[0])
+        _pending(conn,g,{"kind":"AUCTION","auction_id":auction_id,
+                        "position":positions[0],"queue_rest":positions[1:]},"BLOCKED")
         return
 
     raise GameError("INVALID_ACTION", "La acción no existe o no está disponible", 404)

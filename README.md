@@ -64,7 +64,11 @@ Si los checksums o el esquema son inesperados, falla sin sobrescribirlos.
    en el orden establecido, con fichas diferentes. Los $1,500 iniciales
    se acreditan una vez por registro.
 3. Lanza los **dos dados físicos** e introduce sus resultados. Mueve la ficha
-   a la posición indicada y confirma el movimiento.
+   a la posición indicada y confirma el movimiento. Si capturaste mal los
+   dados, abre **Corregir dados antes de mover** en la vista previa. Reemplaza
+   esa tirada sin abonar dinero ni mover la posición hasta confirmar; también
+   se recalculan los dobles. Disponible para tiradas normales registradas
+   desde 0.10.0, antes de confirmar su movimiento.
 4. Resuelve la casilla: compra/subasta, renta, carta, impuesto o cárcel.
    Los títulos deben entregarse físicamente cuando el sistema lo indique.
 5. Consulta **Títulos** para construir, vender edificios, hipotecar o
@@ -264,6 +268,10 @@ node --check src/monopoly_nfc/static/app.mjs
 # Prueba opcional con Chromium REAL, contra una SQLite temporal:
 # Requiere chromium-browser, requests y websockets en Termux.
 python tests/browser_e2e.py
+# Partidas completas por controles de Chromium (2–6 jugadores):
+python tests/browser_table_games.py
+# Casos focalizados de interrupción, con fixtures temporales declarados:
+python tests/browser_table_games.py --only-interruptions
 python scripts/manage.py check
 git status --short
 ~~~
@@ -279,6 +287,7 @@ subastas y cartas físicas retenidas.
 
 - [Especificación íntegra v2.0](docs/especificacion_v2.md).
 - [Estado de implementación, cobertura y bloqueos](docs/estado_implementacion.md).
+- [Auditoría iterativa 0.10.0: continuidad, recuperación y pruebas móviles](docs/auditoria_iterativa_2026-11-09.md).
 - [Correcciones verificadas tras la auditoría](docs/correcciones_auditoria_2026-11-08.md).
 - [Correcciones de la segunda auditoría](docs/correcciones_segunda_auditoria_2026-11-08.md).
 - [Matriz de conformidad y correcciones recurrentes](docs/matriz_conformidad_demo.md).

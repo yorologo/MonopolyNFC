@@ -4,11 +4,6 @@ const $ = (selector) => document.querySelector(selector);
 const app = $("#app");
 const notice = $("#notice");
 const nav = $("#bottom-nav");
-const colors = {
-  BROWN:"#9c634a",LIGHT_BLUE:"#86d7f3",PINK:"#e67caa",
-  ORANGE:"#f2a044",RED:"#e9706a",YELLOW:"#e9ce62",
-  GREEN:"#4fbd84",DARK_BLUE:"#5e8edb",
-};
 const icons = ["🚗","🎩","🐈","🚢","🐕","🧵","👢","🚂","🦆","🦖","🐎","🛞"];
 const html = (value) => String(value ?? "").replace(/[&<>"']/g, ch => ({
   "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;",
@@ -362,13 +357,13 @@ function players(g) {
       '<div class="player-money">'+money(p.balance)+'</div></div>'
   ).join("")+'</div>';
 }
-function fieldsDice(label="Dados físicos") {
+function fieldsDice(label="Dados físicos",dice=[]) {
   const options=[1,2,3,4,5,6].map(i=>[String(i),String(i)]);
   return '<form id="dice-form"><strong>'+html(label)+'</strong>'+
     '<div class="field-row"><div><label for="die-a">Dado 1</label>'+
-    '<select name="die_a" id="die-a">'+choice(options)+'</select></div>'+
+    '<select name="die_a" id="die-a">'+choice(options,String(dice[0]))+'</select></div>'+
     '<div><label for="die-b">Dado 2</label>'+
-    '<select name="die_b" id="die-b">'+choice(options)+'</select></div></div>'+
+    '<select name="die_b" id="die-b">'+choice(options,String(dice[1]))+'</select></div></div>'+
     '<button class="primary full" type="submit">Registrar tirada</button></form>';
 }
 function pendingPanel(g) {
@@ -399,7 +394,11 @@ function pendingPanel(g) {
       '<p>Mueve la ficha de <strong>'+html(p.origin)+'</strong> a <strong>'+
       html(p.destination)+'</strong> y comprueba que coincide con el tablero.</p>'+
       (p.salary?'<p class="pill">SALIDA: se abonará al confirmar</p>':"")+
-      '<button class="primary full" data-cmd="confirm-move">Ya moví la ficha</button></div>';
+      (p.roll?'<p class="small">Dados registrados: '+p.roll.dice.join(' + ')+'.</p>':'')+
+      '<button class="primary full" data-cmd="confirm-move">Ya moví la ficha</button>'+
+      (p.roll?'<details id="roll-correction"><summary>Corregir dados antes de mover</summary>'+
+        '<p class="small muted">Reemplaza la tirada si la capturaste mal. El dinero y la posición cambian al confirmar el movimiento.</p>'+
+        fieldsDice('Resultado correcto de los dados físicos',p.roll.dice)+'</details>':'')+'</div>';
   }
   if(p.kind==="PURCHASE_DECISION") {
     const item=g.properties.find(x=>x.position===p.position);
@@ -528,7 +527,7 @@ function pendingPanel(g) {
 function debtList(g) {
   if(!g.debts.length)return '<p>No hay deudas pendientes.</p>';
   return '<div class="list">'+g.debts.map(d=>
-    '<div class="player"><div><strong>'+html(playerName(g,d.debtor_id))+'</strong>'+
+    '<div class="player debt"><div><strong>'+html(playerName(g,d.debtor_id))+'</strong>'+
     '<div class="small muted">Debe a '+html(playerName(g,d.creditor_id))+'</div></div>'+
     '<div><strong>'+money(d.amount)+'</strong><br>'+
     '<button class="secondary" data-cmd="pay-debt" data-id="'+html(d.id)+'">Pagar</button>'+
@@ -603,7 +602,8 @@ function renderGame() {
       (g.require_player_cards?'<p class="pill">Tarjeta NFC obligatoria para cada participante</p>':
          '<p class="pill neutral">Demostración sin tarjetas obligatorias</p>')+
       players(g)+
-      (g.players.length<6 ? '<form id="join-form"><label for="new-name">Nombre del jugador</label>'+
+      (g.players.length<6 ? '<form id="join-form" data-game-id="'+html(g.id)+
+        '" data-player-count="'+g.players.length+'"><label for="new-name">Nombre del jugador</label>'+
         '<input id="new-name" name="name" maxlength="40" autocomplete="off" placeholder="Ej. Gato" required>'+
         '<label for="new-icon">Ficha física</label><select id="new-icon" name="icon">'+
         choice(icons.filter(i=>!used.has(i)).map(i=>[i,i]))+
@@ -641,9 +641,8 @@ function renderGame() {
     (me?.in_jail?" · En cárcel":"")+'</div></div></div>'+
     '<div class="balance">'+money(me?.balance)+
     '<span class="money-unit"> Monopoly</span></div>'+
-    '<div class="stats"><div class="stat"><strong>'+html(g.turn_number)+'</strong><span>Turno</span></div>'+
-    '<div class="stat"><strong>'+html(g.bank.houses)+'</strong><span>Casas banco</span></div>'+
-    '<div class="stat"><strong>'+html(g.bank.hotels)+'</strong><span>Hoteles banco</span></div></div></section>'+
+    '<p class="small muted">Banco: <strong>'+html(g.bank.houses)+'</strong> casas · <strong>'+
+    html(g.bank.hotels)+'</strong> hoteles.</p></section>'+
     pendingPhysical(g)+
     '<section class="card">'+
     (g.status==="PAUSED" ?
@@ -669,24 +668,34 @@ function renderProperties() {
     g.properties.find(p=>p.position===focusedPropertyPosition):null;
   const props=(focused?[focused]:g.properties).map(p=>{
     const owner=playerName(g,p.owner_id);
-    const col=colors[p.group]||"#688299";
     const owned=p.owner_id!==null;
-    const mayAct=owned&&!blocked && (!g.pending||g.pending.kind==="DEBT");
-    const canBuild=mayAct && !g.pending && p.type==="STREET";
+    const group=p.type==="STREET"?g.properties.filter(x=>x.group===p.group):[p];
+    const buildingsPresent=group.some(x=>x.level>0);
+    const ownerCash=g.players.find(x=>x.id===p.owner_id)?.balance||0;
+    const mayAct=owned&&!blocked && !g.physical_actions.length && (!g.pending||g.pending.kind==="DEBT");
+    const canBuild=mayAct && !g.pending && p.type==="STREET" && p.level<5 &&
+      group.every(x=>x.owner_id===p.owner_id&&!x.mortgaged) &&
+      p.level===Math.min(...group.map(x=>x.level)) && ownerCash>=p.building_cost &&
+      (p.level===4?g.bank.hotels>0:g.bank.houses>0);
+    const canSell=mayAct && p.level>0 && p.level===Math.max(...group.map(x=>x.level)) &&
+      (p.level!==5||g.bank.houses>=4);
+    const liftCost=p.mortgage+Math.ceil(p.mortgage*g.profile.mortgage_interest_percent/100);
     return '<div class="property"><div class="property-left">'+
-      '<div class="color-swatch" style="background:'+col+'"></div>'+
+      '<div class="color-swatch" data-property-group="'+html(p.group||p.type)+'"></div>'+
       '<div><div class="name">'+html(p.position)+'. '+html(p.name)+'</div>'+
       '<div class="desc">'+html(groups[p.type]||p.type)+
       ' · '+money(p.price)+' · '+html(owner)+'</div>'+
       '<div class="desc">'+(p.level===5?"Hotel":p.level+" casas")+
       (p.mortgaged?" · Hipotecada":"")+'</div>'+
       (mayAct?'<div class="prop-actions">'+
-       (canBuild?'<button class="secondary" data-cmd="buy-building" data-pos="'+p.position+'">+ Edificio</button>':"")+
-       (p.level>0?'<button class="secondary" data-cmd="sell-building" data-pos="'+p.position+'">− Edificio</button>'+
+       (canBuild?'<button class="secondary" data-cmd="buy-building" data-pos="'+p.position+'">Construir '+
+          (p.level===4?'hotel':'casa')+' −'+money(p.building_cost)+'</button>':"")+
+       (p.level>0?(canSell?'<button class="secondary" data-cmd="sell-building" data-pos="'+p.position+'">Vender '+
+          (p.level===5?'hotel':'casa')+' +'+money(p.building_cost/2)+'</button>':"")+
           '<button class="secondary" data-cmd="liquidate-group" data-pos="'+p.position+'">Liquidar grupo</button>':"")+
-       (!p.mortgaged?'<button class="secondary" data-cmd="mortgage" data-pos="'+p.position+'">Hipotecar</button>':
-          (!g.pending?'<button class="secondary" data-cmd="unmortgage" data-pos="'+p.position+'">Levantar hipoteca</button>':""))+
-       ((!g.pending||(g.pending.kind==="DEBT" &&
+       (!p.mortgaged?(!buildingsPresent?'<button class="secondary" data-cmd="mortgage" data-pos="'+p.position+'">Hipotecar +'+money(p.mortgage)+'</button>':""):
+          (!g.pending&&ownerCash>=liftCost?'<button class="secondary" data-cmd="unmortgage" data-pos="'+p.position+'">Levantar hipoteca −'+money(liftCost)+'</button>':""))+
+       (!buildingsPresent&&(!g.pending||(g.pending.kind==="DEBT" &&
           g.debts.some(d=>d.id===g.pending.debt_id&&d.debtor_id===p.owner_id)))?
           '<button class="secondary" data-cmd="trade" data-pos="'+p.position+'">'+
           (p.mortgaged?"Negociar título hipotecado":"Vender / negociar")+'</button>':"")+
@@ -740,6 +749,7 @@ const historyNames={
   RENT_CLAIMABLE:"Renta pendiente",RENT_CLAIMED:"Renta cobrada",
   RENT_EXPIRED:"Renta vencida",
   DEBT_CREATED:"Deuda registrada",DEBT_PAID:"Deuda pagada",
+  DICE_CORRECTED:"Dados corregidos",
   BANKRUPTCY:"Bancarrota",BANKRUPTCY_UNPAID:"Deuda impagada",
   CARD_DRAWN:"Carta robada",JAIL_CARD_TRADED:"Carta de cárcel negociada",
   JAIL_CARD_RETURNED:"Carta de cárcel devuelta",
@@ -844,7 +854,6 @@ function renderNfcRegistration() {
   const active=props.filter(p=>p.status==="ACTIVE").length;
   const options=props.map(p=>{
     const chosen=selectedPropertyPosition===p.position;
-    const tint=colors[p.group] || (p.type==="RAILROAD"?"#64748b":"#39a9ae");
     const state=p.status==="ACTIVE"?"✓ Registrado":
       p.status==="RESERVED"?"Pendiente":
       p.status==="UNREGISTERED"?"Sin etiqueta":"No disponible";
@@ -854,7 +863,7 @@ function renderNfcRegistration() {
     return '<button type="button" class="nfc-title-option'+(chosen?' selected':'')+
       '" data-cmd="nfc-select-title" data-pos="'+p.position+'" aria-pressed="'+chosen+
       '"'+(disabled?' disabled':'')+'>'+
-      '<span class="nfc-title-color" style="background:'+tint+'"></span>'+
+      '<span class="nfc-title-color" data-property-group="'+html(p.group||p.type)+'"></span>'+
       '<span class="nfc-title-copy"><strong>'+html(p.name)+'</strong>'+
       '<small>Casilla '+p.position+' · '+html(group)+'</small></span>'+
       '<span class="nfc-title-state">'+state+'</span></button>';
@@ -977,6 +986,10 @@ function renderSettings() {
 }
 function render() {
   const g=server.game;
+  const registration=$("#join-form");
+  const draft=registration && registration.dataset.gameId===g?.id &&
+    Number(registration.dataset.playerCount)===g.players.length?
+    {name:$("#new-name").value,icon:$("#new-icon").value}:null;
   const status=$("#connection");
   status.classList.toggle("online",server.connected);
   $("#phase").textContent=g ? (g.mode+" · "+g.status) : "Banca local · DEMO";
@@ -995,6 +1008,10 @@ function render() {
       '<p class="muted small">Acerca la tarjeta indicada. Puedes detener la lectura sin cambiar la partida.</p>'+
       '<button class="secondary full" data-cmd="nfc-stop">Detener lector NFC</button></section>':"")+
     page;
+  if(draft && $("#join-form")) {
+    $("#new-name").value=draft.name;
+    $("#new-icon").value=draft.icon;
+  }
   if(server.busy)setBusy(true);
 }
 async function ensureAdmin() {
@@ -1377,7 +1394,8 @@ document.addEventListener("submit",async event=>{
   } else if(form.id==="dice-form") {
     const me=current(server.game);
     const p=server.game.pending;
-    const action=p?.kind==="RENT_DICE"?"RENT_DICE":me?.in_jail?"JAIL_ROLL":"ROLL";
+    const action=p?.kind==="MOVE_CONFIRM"?"CORRECT_ROLL":
+      p?.kind==="RENT_DICE"?"RENT_DICE":me?.in_jail?"JAIL_ROLL":"ROLL";
     await run(action,{die_a:asNumber(data,"die_a"),die_b:asNumber(data,"die_b")});
   } else if(form.id==="bid-form") {
     await run("BID",{player_id:String(data.get("player_id")),amount:asNumber(data,"amount")});
