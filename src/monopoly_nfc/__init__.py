@@ -19,7 +19,7 @@ from .engine import GameError, create_game, current_game, execute, get_game
 from .nfc import (prepare as prepare_nfc, resolve as resolve_nfc,
                   verify as verify_nfc, list_player_cards, list_property_catalog)
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 SMOKE = Path(__file__).resolve().parents[2] / "scripts" / "nfc-smoke"
 
 

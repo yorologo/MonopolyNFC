@@ -525,6 +525,10 @@ def run():
             eventually(lambda:cdp.eval(
                 'document.body.innerText.includes("Subasta de casa por escasez")'),
                 "primera subasta de edificio")
+            eventually(lambda:cdp.eval(
+                'document.querySelector("#bid-amount")?.min==="1"'
+                ' && document.querySelector("#bid-amount")?.value==="1"'),
+                "mínimo de subasta recibido del perfil DEMO, no costo impreso")
             cdp.fill('#bid-player',p2)
             cdp.fill('#bid-amount','80')
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
@@ -532,6 +536,10 @@ def run():
             eventually(lambda:requests.get(url+"/api/v1/games/current",timeout=3)
                 .json()["game"]["auctions"][0]["winning_amount"]==80,
                 "primera oferta verificada")
+            eventually(lambda:cdp.eval(
+                'document.querySelector("#bid-amount")?.min==="81"'
+                ' && document.querySelector("#bid-amount")?.value==="81"'),
+                "incremento de subasta calculado desde el perfil")
             cdp.eval("window.__testCardText="+json.dumps(physical_cards[1]["payload"]))
             cdp.click('[data-cmd=close-auction]')
             eventually(lambda:cdp.eval(

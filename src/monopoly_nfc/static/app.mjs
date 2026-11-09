@@ -125,7 +125,8 @@ function cardActor(g,action,data) {
   const currentId=g.players.find(p=>p.turn_order===g.turn_order)?.id;
   if (["CONFIRM_MOVE","BUY","JAIL_PAY","JAIL_CARD","JAIL_ROLL",
        "CHOOSE_CARD","RENT_DICE","CHOOSE_TAX"].includes(action)) return currentId;
-  if(["BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"].includes(action)) return data.player_id;
+  if(["BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST",
+      "WITHDRAW_BUILDING_REQUEST"].includes(action)) return data.player_id;
   if(action==="RESOLVE_BUILDING_SHORTAGE" && g.pending?.kind==="BUILDING_SHORTAGE") {
     const requests=g.pending.building_orders??Object.entries(g.pending.requests||{})
       .map(([player_id,position])=>({player_id,position}));
@@ -161,7 +162,7 @@ function actionProperty(g,action,data,actor) {
     return g.properties.find(p=>p.position===(orders?.[0]?.position??
       g.pending?.requests?.[actor]));
   }
-  if(action==="BUILDING_REQUEST") {
+  if(["BUILDING_REQUEST","WITHDRAW_BUILDING_REQUEST"].includes(action)) {
     return g.properties.find(p=>p.position===data.position);
   }
   if(action==="CLAIM_RENT") {
@@ -390,6 +391,8 @@ function pendingPanel(g) {
     const building=p.auction_mode==="BUILDING";
     const bidders=g.players.filter(x=>x.status==="ACTIVE"&&
       (!building||Object.prototype.hasOwnProperty.call(p.building_requests,x.id)));
+    const minimumBid=Math.max(g.profile.auction_start,
+      (auction?.winning_amount||0)+g.profile.auction_step);
     return '<div class="action-box"><h2>'+(building?
       'Subasta de '+(p.building_kind==="HOTEL"?"hotel":"casa")+' por escasez':
       'Subasta · casilla '+html(p.position))+'</h2>'+
@@ -400,13 +403,8 @@ function pendingPanel(g) {
           .map(x=>[x.id,x.icon+" "+x.name+(building?
           " · "+g.properties.find(prop=>prop.position===p.building_requests[x.id])?.name:"")]))+'</select>'+
       '<label for="bid-amount">Importe de oferta</label>'+
-      '<input id="bid-amount" name="amount" type="number" min="'+
-      (building?Math.min(...Object.values(p.building_requests).map(pos=>
-        g.properties.find(prop=>prop.position===pos)?.building_cost||1)):1)+
-      '" step="1" required value="'+
-      Math.max(building?Math.min(...Object.values(p.building_requests).map(pos=>
-        g.properties.find(prop=>prop.position===pos)?.building_cost||1)):1,
-        (auction?.winning_amount||0)+1)+'">'+
+      '<input id="bid-amount" name="amount" type="number" min="'+minimumBid+
+      '" step="1" required value="'+minimumBid+'">'+
       '<button class="primary full" type="submit">Registrar oferta</button></form>'+
       '<div class="button-row"><button class="secondary" data-cmd="close-auction">Cerrar y liquidar</button></div></div>';
   }
@@ -459,15 +457,14 @@ function pendingPanel(g) {
     for(const player of g.players.filter(x=>x.status==="ACTIVE")) {
       const projected=g.properties.map(x=>({...x}));
       const mine=orders.filter(x=>x.player_id===player.id);
-      let committed=0;
       for(const request of mine){
         const title=projected.find(x=>x.position===request.position);
-        if(title){committed+=title.building_cost;title.level++;}
+        if(title)title.level++;
       }
       if(mine.length>=stock)continue;
       for(const prop of projected.filter(x=>x.type==="STREET"&&
           x.owner_id===player.id&&x.level<5&&!x.mortgaged&&
-          player.balance>=committed+x.building_cost)) {
+          player.balance>=(mine.length+1)*g.profile.auction_start)) {
         const group=projected.filter(x=>x.type==="STREET"&&x.group===prop.group);
         const levels=group.map(x=>x.level+(x.position===prop.position?1:0));
         if(!group.every(x=>x.owner_id===player.id&&!x.mortgaged) ||
@@ -483,10 +480,14 @@ function pendingPanel(g) {
     return '<div class="action-box"><h2>Escasez de '+
       (p.building_kind==="HOTEL"?"hoteles":"casas")+'</h2>'+
       '<p>Disponibles: '+stock+' · Unidades solicitadas: '+orders.length+
-      '. Registra cada pieza solicitada, incluso varias por un mismo jugador.</p>'+
+      '. Registra cada pieza solicitada, incluso varias por un mismo jugador. '+
+      'Sin exceso de demanda se aplica el precio fijo; si no puedes pagarlo, retira la solicitud.</p>'+
       '<p class="small muted">Solicitudes: '+
-      orders.map(item=>html(playerName(g,item.player_id))+' · '+
-        html(g.properties.find(prop=>prop.position===item.position)?.name)).join("; ")+
+      orders.map((item,i)=>html(playerName(g,item.player_id))+' · '+
+        html(g.properties.find(prop=>prop.position===item.position)?.name)+
+        (orders.slice(i+1).some(other=>other.player_id===item.player_id)?"":
+          ' <button class="secondary" data-cmd="withdraw-building-request" data-player="'+
+          html(item.player_id)+'" data-pos="'+item.position+'">Retirar solicitud</button>')).join("; ")+
       '</p>'+(contenderOptions.length?'<div class="list">'+contenderOptions.join("")+
         '</div>':'<p class="small muted">No hay más construcciones elegibles que solicitar.</p>')+
       '<button class="primary full" data-cmd="resolve-building-shortage">'+
@@ -959,6 +960,8 @@ document.addEventListener("click",async event=>{
     else if(cmd==="open-auction")await run("OPEN_AUCTION");
     else if(cmd==="close-auction")await run("CLOSE_AUCTION");
     else if(cmd==="building-request")await run("BUILDING_REQUEST",{
+      player_id:button.dataset.player,position:Number(button.dataset.pos)});
+    else if(cmd==="withdraw-building-request")await run("WITHDRAW_BUILDING_REQUEST",{
       player_id:button.dataset.player,position:Number(button.dataset.pos)});
     else if(cmd==="resolve-building-shortage"){
       const pending=server.game?.pending;

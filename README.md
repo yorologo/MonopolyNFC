@@ -186,6 +186,12 @@ posible al registrar participantes de una partida nueva.** Ver
   se subastan las piezas disponibles una por una. Las solicitudes conservan
   su orden incluso cuando un jugador pide más de una unidad.
   Si no hay exceso, el banquero confirma las ventas individuales.
+  Las pujas se rigen por `auction_start` y `auction_step` del perfil,
+  **sin mínimo adicional ligado al precio de construcción**: en el DEMO
+  comienzan en $1. El precio impreso solo se cobra en compra ordinaria.
+  Un jugador con dinero para la puja mínima puede solicitar una pieza,
+  aunque no alcance el precio ordinario; si al final no hay competencia,
+  puede **retirar su última solicitud** sin bloquear la partida.
   El pago y el inventario solo cambian al adjudicar la pieza; los títulos
   permanecen con sus dueños. Se reutilizan el libro mayor y las subastas.
 - **Vender un título para pagar una deuda** es posible: en **Títulos**,

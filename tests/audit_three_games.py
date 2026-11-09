@@ -207,12 +207,14 @@ class ThreeGameRunner:
                 bidder=max(candidates,key=lambda p:p["balance"])
                 pos=pending["position"]
                 config=next(p for p in self.g["properties"] if p["position"]==pos)
-                floor=(min(next(x["building_cost"] for x in self.g["properties"]
-                     if x["position"]==v) for v in requests.values())
-                     if requests else max(1,config["price"]//2))
-                amount=min(floor,bidder["balance"]-150)
+                # Mismo mínimo configurado para títulos y edificios.
                 highest=self.g["auctions"][0]["winning_amount"]
-                if amount>highest and amount>0:
+                floor=max(PROFILE["auction_start"],highest+PROFILE["auction_step"])
+                suggested=(next(x["building_cost"] for x in self.g["properties"]
+                    if x["position"]==requests[bidder["id"]]) if requests
+                    else max(1,config["price"]//2))
+                amount=min(max(floor,suggested),bidder["balance"]-150)
+                if amount>=floor:
                     self.act("BID",player_id=bidder["id"],amount=amount)
                     self.auctioned+=1
                     return
@@ -269,7 +271,21 @@ class ThreeGameRunner:
                     player_id,pos=self.rng.choice(candidates)
                     self.act("BUILDING_REQUEST",player_id=player_id,position=pos)
                 else:
-                    self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+                    first=requests[0]
+                    buyer=next(p for p in self.g["players"]
+                               if p["id"]==first["player_id"])
+                    title=next(p for p in self.g["properties"]
+                               if p["position"]==first["position"])
+                    if buyer["balance"]<title["building_cost"]:
+                        # Una solicitud para subasta no implica capacidad
+                        # para comprar al precio fijo si nadie más compite.
+                        last=next(x for x in reversed(requests)
+                                  if x["player_id"]==buyer["id"])
+                        self.act("WITHDRAW_BUILDING_REQUEST",
+                                 player_id=buyer["id"],position=last["position"])
+                    else:
+                        self.act("RESOLVE_BUILDING_SHORTAGE",
+                                 confirmation="SIN COMPETENCIA")
         elif kind=="BANK_AUCTION_QUEUE":
             self.act("NEXT_BANK_AUCTION")
         elif kind=="DEBT":

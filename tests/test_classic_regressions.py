@@ -827,6 +827,128 @@ class ClassicRegressionTests(unittest.TestCase):
         self.assertIsNone(self.game["pending"])
         self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
 
+    def test_house_auction_accepts_bids_below_printed_build_cost(self):
+        self.start()
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1)
+        self.act("BUILDING_REQUEST",player_id=second,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.assertEqual(self.game["profile"]["auction_start"],1)
+        self.assertEqual(self.game["profile"]["auction_step"],1)
+        for amount in (1,10,49):
+            with self.subTest(amount=amount):
+                self.act("BID",player_id=second,amount=amount)
+                self.assertEqual(self.game["auctions"][0]["winning_amount"],amount)
+        self.reject("LOW_BID","BID",player_id=first,amount=49)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["players"][1]["balance"],1451)
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p["level"] for p in self.game["properties"]
+                              if p["position"]==6),1)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_house_auction_low_cash_bid_can_win_at_minimum(self):
+        self.start()
+        first,second=self.shortage_fixture()
+        self.fixture_spend(second,1)
+        self.act("BUY_BUILDING",position=1)
+        self.assertEqual(self.game["pending"]["kind"],"BUILDING_SHORTAGE")
+        self.act("BUILDING_REQUEST",player_id=second,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.reject("INSUFFICIENT_FUNDS","BID",player_id=second,amount=2)
+        self.act("BID",player_id=second,amount=1)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["players"][1]["balance"],0)
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(next(p["level"] for p in self.game["properties"]
+                              if p["position"]==6),1)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_auction_start_and_step_apply_to_both_auction_types(self):
+        game=self.start()
+        self.set_profile_policy(auction_start=10,auction_step=3)
+        self.act("ROLL",die_a=1,die_b=2)
+        self.act("CONFIRM_MOVE")
+        self.act("OPEN_AUCTION")
+        self.reject("LOW_BID","BID",player_id=game["players"][0]["id"],amount=9)
+        self.act("BID",player_id=game["players"][0]["id"],amount=10)
+        self.reject("LOW_BID","BID",player_id=game["players"][1]["id"],amount=12)
+        self.act("BID",player_id=game["players"][1]["id"],amount=13)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["players"][1]["balance"],1487)
+
+    def test_house_auction_respects_configured_step(self):
+        self.start()
+        self.set_profile_policy(auction_start=10,auction_step=3)
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1)
+        self.act("BUILDING_REQUEST",player_id=second,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.reject("LOW_BID","BID",player_id=first,amount=9)
+        self.act("BID",player_id=second,amount=10)
+        self.reject("LOW_BID","BID",player_id=first,amount=12)
+        self.act("BID",player_id=first,amount=13)
+        self.act("CLOSE_AUCTION")
+        self.assertEqual(self.game["players"][0]["balance"],1487)
+        self.assertEqual(self.game["bank"]["houses"],0)
+
+    def test_low_cash_request_can_be_withdrawn_without_frozen_state(self):
+        game=self.start()
+        a,b=[p["id"] for p in game["players"]]
+        entries=[(1,1,a),(3,2,a)]
+        entries.extend((pos,3,b) for pos in (6,8,9,11,13,14,16,18,19))
+        with connect(self.instance) as db:
+            db.execute("BEGIN IMMEDIATE")
+            for pos,level,owner in entries:
+                db.execute("""UPDATE game_properties SET owner_id=?,level=?
+                    WHERE game_id=? AND position=?""",
+                           (owner,level,game["id"],pos))
+            db.execute("UPDATE games SET houses_bank=2 WHERE id=?",(game["id"],))
+        self.game=get_game(game["id"],self.instance)
+        self.fixture_spend(b,1)
+        self.act("BUY_BUILDING",position=1)
+        self.act("BUILDING_REQUEST",player_id=b,position=6)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA")
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertEqual(self.game["pending"]["building_orders"][0]["player_id"],b)
+        self.act("CONFIRM_PHYSICAL",physical_id=self.game["physical_actions"][0]["id"])
+        self.reject("INSUFFICIENT_FUNDS","RESOLVE_BUILDING_SHORTAGE",
+                    confirmation="SIN COMPETENCIA")
+        self.reject("BUILDING_REQUEST_REQUIRED","WITHDRAW_BUILDING_REQUEST",
+                    player_id=b,position=8)
+        self.act("WITHDRAW_BUILDING_REQUEST",player_id=b,position=6)
+        self.assertIsNone(self.game["pending"])
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertEqual(self.game["players"][1]["balance"],1)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
+    def test_withdraw_request_requires_player_and_property_nfc(self):
+        title=self.register_card("PROPERTY",position=6)
+        self.start(cards=True)
+        first,second=self.shortage_fixture()
+        self.act("BUY_BUILDING",position=1,
+                 nfc_token=self.tokens[0]["payload"])
+        self.act("BUILDING_REQUEST",player_id=second,position=6,
+                 nfc_token=self.tokens[1]["payload"],
+                 nfc_property_token=title["payload"])
+        args={"player_id":second,"position":6}
+        self.reject("NFC_CARD_REQUIRED","WITHDRAW_BUILDING_REQUEST",**args)
+        self.reject("NFC_CARD_MISMATCH","WITHDRAW_BUILDING_REQUEST",**args,
+                    nfc_token=self.tokens[0]["payload"],
+                    nfc_property_token=title["payload"])
+        self.reject("NFC_PROPERTY_REQUIRED","WITHDRAW_BUILDING_REQUEST",**args,
+                    nfc_token=self.tokens[1]["payload"])
+        self.act("WITHDRAW_BUILDING_REQUEST",**args,
+                 nfc_token=self.tokens[1]["payload"],
+                 nfc_property_token=title["payload"])
+        self.assertEqual(self.game["bank"]["houses"],1)
+        self.assertEqual(len(self.game["pending"]["building_orders"]),1)
+        self.assertEqual(self.game["pending"]["building_orders"][0]["player_id"],first)
+        self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="SIN COMPETENCIA",
+                 nfc_token=self.tokens[0]["payload"])
+        self.assertEqual(self.game["bank"]["houses"],0)
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
+
     def test_last_house_without_rival_needs_banker_confirmation(self):
         self.start()
         first,second=self.shortage_fixture()
@@ -951,6 +1073,7 @@ class ClassicRegressionTests(unittest.TestCase):
         self.reject("CONFIRMATION_REQUIRED","RESOLVE_BUILDING_SHORTAGE",
                     confirmation="SIN COMPETENCIA")
         self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.act("BID",player_id=owners[1],amount=1)
         self.reject("LOW_BID","BID",player_id=owners[1],amount=1)
         self.reject("BUILDING_REQUEST_REQUIRED","BID",player_id=owners[3],amount=75)
         self.act("BID",player_id=owners[1],amount=110)
@@ -1095,6 +1218,7 @@ class ClassicRegressionTests(unittest.TestCase):
         self.assertEqual(self.game["pending"]["building_kind"],"HOTEL")
         self.act("BUILDING_REQUEST",player_id=p2,position=37)
         self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
+        self.act("BID",player_id=p2,amount=1)
         self.reject("LOW_BID","BID",player_id=p2,amount=1)
         self.act("BID",player_id=p2,amount=220)
         self.act("CLOSE_AUCTION")

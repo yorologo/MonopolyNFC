@@ -1,6 +1,6 @@
 # Matriz de conformidad DEMO y cierre de causas reincidentes
 
-**Versión de software:** 0.8.0 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Versión de software:** 0.8.1 · **Rama:** develop · **Fecha:** 2026-11-08.
 **Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
 constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
 
@@ -26,6 +26,11 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Deuda | Rescate NFC J+J+P | `test_debt_sale_nfc_requires_both_cards_and_title` + `tests/browser_e2e.py` | No se procesa sin las tres lecturas |
 | Deuda | `COLLECT_EACH` multiparte con NFC | `test_nfc_collect_each_card_requires_each_payer_card` | Presentación J del obligado en cada cobro, no todos por adelantado |
 | Escasez | Sin competencia real | `test_shortage_no_competition_with_two_pieces` | Compra a precio del título tras confirmación |
+| Subastas | Casa con ofertas por debajo del costo de construcción | `test_house_auction_accepts_bids_below_printed_build_cost` | $1, $10 y $49 aceptados según mínimo DEMO; $1 repetido rechazado |
+| Subastas | Rival con solo $1 disponible | `test_house_auction_low_cash_bid_can_win_at_minimum` | Puede solicitar, ofertar y recibir la casa; balance final $0 |
+| Subastas | Mínimo e incremento específicos del perfil | `test_auction_start_and_step_apply_to_both_auction_types`, `test_house_auction_respects_configured_step` | Mismo inicio e incremento en subastas de títulos y casas |
+| Subastas | Solicitud que no puede pagarse a precio fijo | `test_low_cash_request_can_be_withdrawn_without_frozen_state` | Se rechaza la compra fija y permite retirar la solicitud sin perder inventario |
+| NFC | Retirada de una solicitud de edificio | `test_withdraw_request_requires_player_and_property_nfc` | Exige tarjeta J del solicitante y etiqueta P cuando existe; rechaza credenciales equivocadas |
 | Escasez | 2 jugadores / 1 casa | `test_last_house_competition_auction_uses_winners_street` | Única casa subastada al mejor postor |
 | Escasez | 3 jugadores / 2 casas | `test_shortage_matrix_three_buyers_two_houses` | Dos adjudicaciones sucesivas, ningún inventario negativo |
 | Escasez | **2 jugadores / 3 piezas pedidas / 2 casas** | `test_two_players_three_requested_units_two_available` | Compiten dos compras de un participante y una de otro; solo se entregan dos casas |
@@ -45,6 +50,7 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Persistencia | Copia de seguridad y reinicio de servicio | `tests/browser_e2e.py` | Estado SQLite recuperado, sin excepciones JS |
 | Aceptación | 2, 4 y 6 participantes a ganador | `tests/test_complete_games.py` | FINISHED, un vencedor, libro mayor e inventario correctos |
 | UI/NFC | Compra con J+P, intercambio J+J+P y subasta | `tests/browser_e2e.py` | Autorización contextual y saldo correcto |
+| UI/NFC | Precio mínimo e incremento del perfil | `tests/browser_e2e.py` | Inicio $1 y siguiente oferta $81 tras puja de $80, sin mínimo oculto del edificio |
 | UI/NFC | Varias unidades y rescate de deuda | `tests/browser_e2e.py` | Dos subastas consecutivas y venta J+J+P seguida de pago correcto |
 | UI/NFC | Carta única negociada e impuesto configurable | `tests/browser_e2e.py` | Doble lectura J y elección verificada en backend |
 
@@ -74,7 +80,13 @@ construcciones, siempre que la planificación anticipada sea uniforme y
 financiable. La lectura de estados pendientes de 0.7.0 sigue admitida,
 sin depender del orden incidental de las claves JSON.
 La variante `LAST_PIECE` sólo se selecciona mediante un perfil que la
-declare. No se descuentan piezas antes de liquidar cada subasta.
+declare. Los precios mínimos e incrementos de puja proceden siempre de
+`auction_start` y `auction_step`; el precio fijo de la calle no se usa
+como piso de subasta. El formulario recibe esos parámetros desde el
+snapshot del servidor. Un comprador solvente para la puja mínima puede
+solicitar un edificio incluso si no alcanza el precio fijo; si no se abre
+subasta, puede retirar la solicitud. No se descuentan piezas antes de
+liquidar cada subasta.
 
 **Impuestos.** `income_tax_policy=FIXED` permanece activo en
 `DEMO_US_CLASSIC`, por compatibilidad con las partidas guardadas.
@@ -112,7 +124,7 @@ pruebas.
 python -m unittest discover -s tests -p 'test_*.py' -q
 node --test tests/*.test.mjs
 python tests/browser_e2e.py
-python tests/audit_three_games.py instance/audits/audit-0.7.json
+python tests/audit_three_games.py instance/audits/audit-0.8.1.json
 python scripts/manage.py check
 git status -sb
 ```

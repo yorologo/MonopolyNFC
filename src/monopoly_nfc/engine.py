@@ -28,7 +28,8 @@ VALID_ACTIONS = {
     "MORTGAGE", "UNMORTGAGE", "TRADE", "CHOOSE_CARD",
     "JAIL_PAY", "JAIL_CARD", "JAIL_ROLL", "BANKRUPTCY",
     "PAUSE", "RESUME", "ABANDON", "CONFIRM_PHYSICAL",
-    "BUILDING_REQUEST", "RESOLVE_BUILDING_SHORTAGE", "CONTINUE_CARD",
+    "BUILDING_REQUEST", "WITHDRAW_BUILDING_REQUEST",
+    "RESOLVE_BUILDING_SHORTAGE", "CONTINUE_CARD",
     "CHOOSE_TAX", "TRANSFER_JAIL_CARD",
 }
 TIME_MAX = 999_999_999
@@ -305,7 +306,9 @@ def _state(conn: sqlite3.Connection, g: dict) -> dict:
         "require_player_cards": bool(game["require_player_cards"]),
         "profile": {"id": profile["id"], "status": profile["status"],
                     "source": profile.get("source"),
-                    "mortgage_interest_percent": profile["mortgage_interest_percent"]},
+                    "mortgage_interest_percent": profile["mortgage_interest_percent"],
+                    "auction_start": profile["auction_start"],
+                    "auction_step": profile["auction_step"]},
         "state_version": game["state_version"], "turn_order": game["turn_order"],
         "turn_number": game["turn_number"], "turn_state": game["turn_state"],
         "extra_roll": bool(game["extra_roll"]),
@@ -560,29 +563,6 @@ def _buy_building(conn: sqlite3.Connection, g: dict, profile: dict,
     _physical(conn,g,ev,"Coloca el edificio adjudicado sobre el título físico")
 
 
-def _building_rivals(conn: sqlite3.Connection, g: dict, profile: dict,
-                     kind: str, original_id: str) -> int:
-    """Número de OTROS participantes elegibles; cada uno cuenta una vez."""
-    props=_properties(conn,g)
-    rivals=0
-    for row in conn.execute("""SELECT id FROM game_players
-        WHERE game_id=? AND status='ACTIVE' AND id<>?""",
-        (g["id"],original_id)):
-        player_id=row["id"]
-        balance=_account(conn,g["id"],player_id)["balance"]
-        for p in props:
-            if p["owner_id"]!=player_id:continue
-            try:
-                new_level,_,_,money=plan_build(profile,props,p["position"],player_id,
-                                               "BUY_BUILDING")
-            except RuleError:
-                continue
-            if ("HOTEL" if new_level==5 else "HOUSE")==kind and balance>=-money:
-                rivals+=1
-                break
-    return rivals
-
-
 def _building_orders(pending: dict) -> list[dict]:
     """Solicitudes individuales, con recuperación de estados 0.7.0 en curso."""
     if "building_orders" in pending:
@@ -625,17 +605,19 @@ def _building_units_available(profile: dict, props: list[dict],
                                           player_id,"BUY_BUILDING")
             except RuleError:
                 continue
-            if ("HOTEL" if level==5 else "HOUSE")==kind and cash>=-cost:
-                candidate=(title["position"],level,-cost)
+            if ("HOTEL" if level==5 else "HOUSE")==kind and cash>=profile["auction_start"]:
+                candidate=(title["position"],level)
                 break
         if candidate is None:
             break
-        position,level,cost=candidate
+        position,level=candidate
         for title in simulated:
             if title["position"]==position:
                 title["level"]=level
                 break
-        cash-=cost
+        # Una solicitud a subasta compromete como mínimo la puja inicial,
+        # no el precio fijo de compra. La puja real se valida en BID.
+        cash-=profile["auction_start"]
         count+=1
     return count
 
@@ -644,20 +626,18 @@ def _validate_building_order(profile: dict, props: list[dict],
                              player_id: str, positions: list[int],
                              kind: str, cash: int) -> None:
     simulated=[dict(p) for p in props]
-    cost_total=0
     for position in positions:
-        level,_,_,cost=plan_build(profile,simulated,position,player_id,
-                                 "BUY_BUILDING")
+        level,_,_,_=plan_build(profile,simulated,position,player_id,
+                              "BUY_BUILDING")
         if ("HOTEL" if level==5 else "HOUSE")!=kind:
             raise GameError("WRONG_BUILDING_TYPE","La solicitud corresponde a otra pieza",422)
-        cost_total-=cost
         for title in simulated:
             if title["position"]==position:
                 title["level"]=level
                 break
-    if cash<cost_total:
+    if cash<len(positions)*profile["auction_start"]:
         raise GameError("INSUFFICIENT_FUNDS",
-                        "No puedes comprometer piezas que no podrías pagar",422)
+                        "Saldo insuficiente para ofertar por las piezas solicitadas",422)
 
 
 def _require_player_id(conn: sqlite3.Connection, g: dict, payload: dict,
@@ -719,7 +699,8 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
     }
     if action in current_actions:
         actor=_current(conn,g)["id"]
-    elif action in {"BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"}:
+    elif action in {"BID","CLAIM_RENT","BANKRUPTCY",
+                    "BUILDING_REQUEST","WITHDRAW_BUILDING_REQUEST"}:
         actor=_text(data,"player_id",80)
         _player(conn,g["id"],actor)
         if action=="CLAIM_RENT":
@@ -781,7 +762,7 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
         _player(conn,g["id"],buyer_id)
         _verify_game_card(conn,g,buyer_id,data.get("buyer_nfc_token"),action,"BUYER")
     if action in {"BUY","CLOSE_AUCTION","CLAIM_RENT","BUILDING_REQUEST",
-                  "RESOLVE_BUILDING_SHORTAGE",
+                  "WITHDRAW_BUILDING_REQUEST","RESOLVE_BUILDING_SHORTAGE",
                   "BUY_BUILDING","SELL_BUILDING","LIQUIDATE_GROUP",
                   "MORTGAGE","UNMORTGAGE","TRADE"} and not (
                       action in {"CLOSE_AUCTION","RESOLVE_BUILDING_SHORTAGE"}
@@ -792,7 +773,7 @@ def _authorize_action(conn: sqlite3.Connection, g: dict, action: str,
         elif action=="RESOLVE_BUILDING_SHORTAGE":
             p=_get_pending(g,"BUILDING_SHORTAGE")
             pos=_building_orders(p)[0]["position"]
-        elif action=="BUILDING_REQUEST":
+        elif action in {"BUILDING_REQUEST","WITHDRAW_BUILDING_REQUEST"}:
             pos=_strict_int(data,"position",0,39)
         elif action=="CLAIM_RENT":
             claim=_row(conn,"SELECT property_position FROM rent_claims WHERE game_id=? AND id=?",
@@ -1102,6 +1083,24 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
                                                        "units":len(mine)+1})
         return
 
+    if action == "WITHDRAW_BUILDING_REQUEST":
+        p=_get_pending(g,"BUILDING_SHORTAGE")
+        player=_require_player_id(conn,g,data)
+        position=_strict_int(data,"position",0,39)
+        orders=_building_orders(p)
+        last=next((i for i in range(len(orders)-1,-1,-1)
+                   if orders[i]["player_id"]==player["id"]),None)
+        if last is None or orders[last]["position"]!=position:
+            raise GameError("BUILDING_REQUEST_REQUIRED",
+                            "Solo puedes retirar tu última unidad solicitada",422)
+        remaining=orders[:last]+orders[last+1:]
+        _pending(conn,g,_building_order_state(p["building_kind"],remaining,
+                 p["stock"]) if remaining else None,
+                 "BLOCKED" if remaining else "READY_END")
+        _event(conn,g,"BUILDING_REQUEST_WITHDRAWN",player["id"],
+               {"position":position})
+        return
+
     if action == "RESOLVE_BUILDING_SHORTAGE":
         p=_get_pending(g,"BUILDING_SHORTAGE")
         orders=_building_orders(p)
@@ -1155,13 +1154,8 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
         p=_get_pending(g,"AUCTION")
         player=_require_player_id(conn,g,data)
         amount=_strict_int(data,"amount",1)
-        if p.get("auction_mode")=="BUILDING":
-            if player["id"] not in p["building_requests"]:
-                raise GameError("BUILDING_REQUEST_REQUIRED","No solicitaste este edificio",422)
-            opening=min(prop_by_position(profile,position)["building_cost"]
-                        for position in p["building_requests"].values())
-            if amount<opening:
-                raise GameError("LOW_BID","Las piezas se subastan desde el precio mínimo del título",422)
+        if p.get("auction_mode")=="BUILDING" and player["id"] not in p["building_requests"]:
+            raise GameError("BUILDING_REQUEST_REQUIRED","No solicitaste este edificio",422)
         auc=_row(conn,"SELECT * FROM auctions WHERE id=? AND game_id=?",
                  (p["auction_id"],g["id"]))
         if amount < profile["auction_start"] or amount < auc["winning_amount"] + profile["auction_step"]:
@@ -1352,23 +1346,25 @@ def _execute(conn: sqlite3.Connection, g: dict, action: str,
             houses,hotels=building_stock(props)
             kind="HOTEL" if new_level==5 else "HOUSE"
             bank_count=hotels if kind=="HOTEL" else houses
-            potential=[_building_units_available(
+            potential={p["id"]:_building_units_available(
                 profile,props,p["id"],kind,
                 _account(conn,g["id"],p["id"])["balance"],bank_count+1)
                 for p in conn.execute("SELECT id FROM game_players WHERE game_id=? AND status='ACTIVE'",
-                                      (g["id"],))]
-            rivals=_building_rivals(conn,g,profile,kind,owner_id)
+                                      (g["id"],))}
+            rivals=any(units>0 for player_id,units in potential.items()
+                       if player_id!=owner_id)
+            total_demand=sum(potential.values())
             policy=profile.get("building_shortage_policy","EXCESS_DEMAND")
             if policy not in ("EXCESS_DEMAND","LAST_PIECE"):
                 raise GameError("RULE_NOT_VERIFIED","Política de escasez desconocida")
             shortage=(rivals>0 and
                       (bank_count==1 if policy=="LAST_PIECE"
-                       else sum(potential)>bank_count))
+                       else total_demand>bank_count))
             if shortage:
                 orders=[{"player_id":owner_id,"position":pos}]
                 _pending(conn,g,_building_order_state(kind,orders,bank_count),"BLOCKED")
                 _event(conn,g,"BUILDING_SHORTAGE_STARTED",owner_id,
-                       {"position":pos,"kind":kind,"potential_units":sum(potential),
+                       {"position":pos,"kind":kind,"potential_units":total_demand,
                         "stock":bank_count})
                 return
             _buy_building(conn,g,profile,pos,owner_id,req)

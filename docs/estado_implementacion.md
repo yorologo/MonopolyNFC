@@ -137,7 +137,7 @@ aplican las verificaciones contextuales de tarjetas J y etiquetas P.
 La referencia detallada está en
 [correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
 
-## Matriz de regresión y políticas de edición (0.8.0)
+## Matriz de regresión y políticas de edición (0.8.1)
 
 Las obligaciones de cartas a múltiples jugadores se procesan de forma
 secuencial y auditable, sin crear deudas a varios acreedores simultáneamente.
@@ -145,7 +145,11 @@ La demanda de edificios superior al inventario se adjudica mediante
 subastas sucesivas, probadas con 3/2, 4/2, 2/1 y hoteles. Ahora cada
 solicitud representa **una unidad**, de modo que dos jugadores pueden
 competir por tres casas cuando el banco solo tiene dos. Se comprueba
-cada solicitud proyectando las construcciones uniformes y el costo.
+cada solicitud proyectando las construcciones uniformes y el
+presupuesto para la puja mínima. La misma regla de
+`auction_start`/`auction_step` se usa en subastas de títulos y edificios.
+El precio fijo de construcción sigue vigente cuando no hay competencia,
+con retirada explícita de solicitudes que no puedan pagarlo.
 Un título sin construcciones también puede venderse durante una deuda
 sin cancelar ni alterar esa obligación; el comprador y el vendedor
 se verifican con sus tarjetas NFC.
