@@ -1,6 +1,6 @@
 # Matriz de conformidad DEMO y cierre de causas reincidentes
 
-**Versión de software:** 0.7.0 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Versión de software:** 0.8.0 · **Rama:** develop · **Fecha:** 2026-11-08.
 **Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
 constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
 
@@ -16,13 +16,21 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Deuda | Pago directo con efectivo y libro mayor | `test_debt_flows.py` | PAID, asientos compensados |
 | Deuda | Quiebra con banco, hipotecas y carta retenida | `test_classic_regressions.py` | Títulos al banco, cartas devueltas, ganador si resta 1 |
 | Deuda | Quiebra ante otro jugador e interés hipotecario | `test_classic_regressions.py` | Título transferido, interés al banco/deuda creada si procede |
-| Deuda | Deudas simultáneas heredadas ante distintos acreedores | `test_legacy_parallel_creditors_never_lose_debt_on_bankruptcy` | Se rechaza sin mutar deudas ni activos (fail-closed) |
+| Deuda | Acreedores diferentes, **cero activos** | `test_legacy_parallel_creditors_never_lose_debt_on_bankruptcy` | Rechaza sin consentimiento; registra cada saldo impagado si se confirma |
+| Deuda | Acreedores diferentes, **con activos** | `test_legacy_multi_creditor_with_assets_remains_fail_closed` | No adjudica títulos arbitrariamente ni cancela obligaciones |
+| Deuda | Bancarrota multiparte en modo NFC | `test_multi_creditor_no_assets_nfc_requires_all_creditors` | Requiere tarjeta deudora y tarjetas de cada acreedor |
 | Deuda | `PAY_EACH` entre 3 jugadores, primer pago impagable | `test_card_pay_each_sequential_bankruptcy_has_no_parallel_creditors` | Solo primera deuda OPEN; siguiente pago pendiente, registro explícito de omisión tras la quiebra |
 | Deuda | `PAY_EACH` parcialmente pagada antes de quiebra | `test_card_pay_each_partially_paid_then_insolvency` | Se conservan pagos anteriores, acreedor del siguiente cobro, saldo restante |
+| Deuda | Venta privada para pagar una deuda | `test_debt_sale_can_rescue_debtor_without_deleting_obligation` | Recibe fondos, título cambia de dueño y la deuda solo desaparece tras PAY_DEBT |
+| Deuda | Venta hipotecada para pagar una deuda | `test_debt_sale_of_mortgaged_title_pays_bank_interest` | Comprador paga interés bancario; vendedor recibe el precio |
+| Deuda | Rescate NFC J+J+P | `test_debt_sale_nfc_requires_both_cards_and_title` + `tests/browser_e2e.py` | No se procesa sin las tres lecturas |
 | Deuda | `COLLECT_EACH` multiparte con NFC | `test_nfc_collect_each_card_requires_each_payer_card` | Presentación J del obligado en cada cobro, no todos por adelantado |
 | Escasez | Sin competencia real | `test_shortage_no_competition_with_two_pieces` | Compra a precio del título tras confirmación |
 | Escasez | 2 jugadores / 1 casa | `test_last_house_competition_auction_uses_winners_street` | Única casa subastada al mejor postor |
 | Escasez | 3 jugadores / 2 casas | `test_shortage_matrix_three_buyers_two_houses` | Dos adjudicaciones sucesivas, ningún inventario negativo |
+| Escasez | **2 jugadores / 3 piezas pedidas / 2 casas** | `test_two_players_three_requested_units_two_available` | Compiten dos compras de un participante y una de otro; solo se entregan dos casas |
+| Escasez | Estado pendiente heredado de 0.7.0 | `test_shortage_pending_from_v07_can_resume` | Recupera solicitudes y subastas antiguas sin pérdida ni migración |
+| Escasez | Mismo jugador gana dos unidades | `test_same_buyer_can_win_two_houses_with_separate_bids` | Revalida niveles y saldo entre las dos subastas |
 | Escasez | 4 jugadores / 2 casas | `test_shortage_matrix_four_buyers_two_houses` | Dos subastas sucesivas con rivalidad real |
 | Escasez | 2 solicitudes / 2 casas | `test_shortage_declared_demand_not_more_than_two_pieces` | Dos ventas confirmadas sin subasta ni cambio arbitrario de solicitante |
 | Escasez | Variante por edición `LAST_PIECE` | `test_shortage_policy_last_piece_retains_old_rule` | No se inventa una regla universal |
@@ -37,6 +45,7 @@ inventario, errores esperados y persistencia en SQLite independiente.
 | Persistencia | Copia de seguridad y reinicio de servicio | `tests/browser_e2e.py` | Estado SQLite recuperado, sin excepciones JS |
 | Aceptación | 2, 4 y 6 participantes a ganador | `tests/test_complete_games.py` | FINISHED, un vencedor, libro mayor e inventario correctos |
 | UI/NFC | Compra con J+P, intercambio J+J+P y subasta | `tests/browser_e2e.py` | Autorización contextual y saldo correcto |
+| UI/NFC | Varias unidades y rescate de deuda | `tests/browser_e2e.py` | Dos subastas consecutivas y venta J+J+P seguida de pago correcto |
 | UI/NFC | Carta única negociada e impuesto configurable | `tests/browser_e2e.py` | Doble lectura J y elección verificada en backend |
 
 ## Políticas reales y reglas DEMO
@@ -50,13 +59,20 @@ debe confirmar continuar tras cada pago; si el obligado quiebra se registra
 expresamente el pago siguiente que no puede ejecutarse. No se generan varias
 deudas simultáneas con distintos destinatarios durante una misma elección de
 carta. Este orden **no** está avalado como prelación oficial de Hasbro. Deudas
-simultáneas preexistentes creadas por versiones antiguas conservan el bloqueo
-`MULTIPLE_CREDITORS_UNRESOLVED`: no se cancelan ni reparten por suposición.
+simultáneas preexistentes creadas por versiones antiguas conservan
+`MULTIPLE_CREDITORS_UNRESOLVED` **si existen bienes para repartir**.
+Si no quedan efectivo, títulos ni cartas, una confirmación explícita permite
+retirar al deudor y registra `BANKRUPTCY_UNPAID` para cada acreedor,
+con importe y destinatario. No se inventa dinero ni prioridad reglamentaria.
+En modo NFC se leen las tarjetas de todos los acreedores.
 
 **Escasez.** `building_shortage_policy=EXCESS_DEMAND` registra solicitudes
 antes de vender cuando la cantidad potencial de compradores supera las
-existencias. Se subasta una pieza por vez y se conserva el orden de solicitud
-en un arreglo explícito, no en la ordenación incidental de las claves JSON.
+existencias. Se subasta una pieza por vez; las solicitudes se registran
+**por unidad, no por participante**. El mismo propietario puede pedir varias
+construcciones, siempre que la planificación anticipada sea uniforme y
+financiable. La lectura de estados pendientes de 0.7.0 sigue admitida,
+sin depender del orden incidental de las claves JSON.
 La variante `LAST_PIECE` sólo se selecciona mediante un perfil que la
 declare. No se descuentan piezas antes de liquidar cada subasta.
 

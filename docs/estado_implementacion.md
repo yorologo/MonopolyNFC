@@ -110,10 +110,11 @@ contacta un tag NDEF físico: esa evidencia sigue pendiente.
    [especificación v2.0](especificacion_v2.md). Las pruebas automatizadas
    existentes no equivalen a aprobar esa matriz completa.
 3. Resolver contra la edición física las reglas que continúan no verificadas:
-   distribución entre acreedores concurrentes preexistentes, prelación
-   oficial (el DEMO procesa cartas multiparte por orden de turno), acuerdos
-   compuestos de varios títulos/cartas y variaciones de subastas, rentas
-   e impuestos. La DEMO no implementa universalmente todas ellas.
+   distribución de **activos** entre acreedores concurrentes heredados
+   (el caso sin bienes se resuelve registrando cada saldo impagado con
+   confirmación), prelación oficial (el DEMO procesa cartas multiparte
+   por orden de turno), acuerdos compuestos de varios títulos/cartas
+   y variantes de subastas, rentas e impuestos.
 4. Completar pruebas de hardware y definir el nivel de confianza NFC
    requerido: la presencia de un token NDEF clonable no constituye
    autenticación criptográfica de la persona ni prueba infalsificable de lectura.
@@ -136,12 +137,20 @@ aplican las verificaciones contextuales de tarjetas J y etiquetas P.
 La referencia detallada está en
 [correcciones de la segunda auditoría](correcciones_segunda_auditoria_2026-11-08.md).
 
-## Matriz de regresión y políticas de edición (0.7.0)
+## Matriz de regresión y políticas de edición (0.8.0)
 
 Las obligaciones de cartas a múltiples jugadores se procesan de forma
 secuencial y auditable, sin crear deudas a varios acreedores simultáneamente.
 La demanda de edificios superior al inventario se adjudica mediante
-subastas sucesivas, probadas con 3/2, 4/2, 2/1 y hoteles.
+subastas sucesivas, probadas con 3/2, 4/2, 2/1 y hoteles. Ahora cada
+solicitud representa **una unidad**, de modo que dos jugadores pueden
+competir por tres casas cuando el banco solo tiene dos. Se comprueba
+cada solicitud proyectando las construcciones uniformes y el costo.
+Un título sin construcciones también puede venderse durante una deuda
+sin cancelar ni alterar esa obligación; el comprador y el vendedor
+se verifican con sus tarjetas NFC.
+La quiebra heredada con varios acreedores **sin activos** exige confirmación
+y registra los importes impagados; con activos mantiene el rechazo seguro.
 Las cartas físicas de cárcel pueden negociarse sin duplicación.
 La política fiscal por defecto del DEMO sigue fija; la opción porcentual
 solo aparece en perfiles que la habilitan expresamente y cuya exactitud

@@ -234,25 +234,37 @@ class ThreeGameRunner:
         elif kind=="RENT_DICE":
             self.act("RENT_DICE",die_a=self.rng.randint(1,6),die_b=self.rng.randint(1,6))
         elif kind=="BUILDING_SHORTAGE":
-            requests=pending["requests"]
+            requests=pending.get("building_orders") or [
+                {"player_id":pid,"position":pos}
+                for pid,pos in pending["requests"].items()]
             stock=pending.get("stock",self.g["bank"]["hotels"] if
                 pending["building_kind"]=="HOTEL" else self.g["bank"]["houses"])
             if len(requests)>stock:
                 self.act("RESOLVE_BUILDING_SHORTAGE",confirmation="ABRIR SUBASTA")
             else:
                 candidates=[]
-                for other in self.active():
-                    if other["id"] in requests:continue
-                    for prop in self.properties(other["id"]):
+                for owner in self.active():
+                    mine=[r["position"] for r in requests
+                          if r["player_id"]==owner["id"]]
+                    if len(mine)>=stock:continue
+                    projected=[dict(p) for p in self.g["properties"]]
+                    price=0
+                    for pos in mine:
+                        level,_,_,money=plan_build(
+                            PROFILE,projected,pos,owner["id"],"BUY_BUILDING")
+                        price-=money
+                        next(x for x in projected if x["position"]==pos)["level"]=level
+                    for prop in projected:
+                        if prop["owner_id"]!=owner["id"]:continue
                         try:
                             new_level,_,_,money=plan_build(
-                                PROFILE,self.g["properties"],prop["position"],
-                                other["id"],"BUY_BUILDING")
+                                PROFILE,projected,prop["position"],
+                                owner["id"],"BUY_BUILDING")
                         except RuleError:
                             continue
                         if (("HOTEL" if new_level==5 else "HOUSE")==
-                            pending["building_kind"] and other["balance"]>=-money):
-                            candidates.append((other["id"],prop["position"]))
+                            pending["building_kind"] and owner["balance"]>=price-money):
+                            candidates.append((owner["id"],prop["position"]))
                 if candidates and self.rng.random()<.55:
                     player_id,pos=self.rng.choice(candidates)
                     self.act("BUILDING_REQUEST",player_id=player_id,position=pos)

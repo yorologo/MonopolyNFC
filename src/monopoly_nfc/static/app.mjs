@@ -127,9 +127,10 @@ function cardActor(g,action,data) {
        "CHOOSE_CARD","RENT_DICE","CHOOSE_TAX"].includes(action)) return currentId;
   if(["BID","CLAIM_RENT","BANKRUPTCY","BUILDING_REQUEST"].includes(action)) return data.player_id;
   if(action==="RESOLVE_BUILDING_SHORTAGE" && g.pending?.kind==="BUILDING_SHORTAGE") {
-    const requests=Object.keys(g.pending.requests||{});
+    const requests=g.pending.building_orders??Object.entries(g.pending.requests||{})
+      .map(([player_id,position])=>({player_id,position}));
     const stock=g.pending.stock??(g.pending.building_kind==="HOTEL"?g.bank.hotels:g.bank.houses);
-    return requests.length<=stock ? (g.pending.request_order?.[0]??requests[0]) : null;
+    return requests.length<=stock ? requests[0]?.player_id : null;
   }
   if(action==="PAY_DEBT")return g.debts.find(d=>d.id===data.debt_id)?.debtor_id;
   if(action==="TRANSFER_JAIL_CARD")
@@ -156,7 +157,9 @@ function actionProperty(g,action,data,actor) {
     return g.properties.find(p=>p.position===pos);
   }
   if(action==="RESOLVE_BUILDING_SHORTAGE" && actor) {
-    return g.properties.find(p=>p.position===g.pending?.requests?.[actor]);
+    const orders=g.pending?.building_orders;
+    return g.properties.find(p=>p.position===(orders?.[0]?.position??
+      g.pending?.requests?.[actor]));
   }
   if(action==="BUILDING_REQUEST") {
     return g.properties.find(p=>p.position===data.position);
@@ -213,6 +216,13 @@ function requiredScans(g,action,data) {
       addParticipant(debt.creditor_id,
         "Tarjeta de "+playerName(g,debt.creditor_id)+" (acreedor)",
         "creditor_nfc_token");
+    }
+    const creditors=[...new Set(g.debts.filter(d=>d.debtor_id===data.player_id)
+      .map(d=>d.creditor_id))];
+    if(creditors.length>1) {
+      creditors.filter(id=>id && id!==debt?.creditor_id).forEach(id=>
+        addParticipant(id,"Tarjeta de "+playerName(g,id)+" (otro acreedor)",
+                       "creditor_nfc_tokens",id));
     }
     titles.filter(p=>p.property_tag_id).forEach(p=>
       scans.push({field:"property_nfc_tokens",index:String(p.position),
@@ -431,7 +441,7 @@ function pendingPanel(g) {
   }
   if(p.kind==="DEBT") {
     return '<div class="action-box"><h2>Deuda exigible</h2>'+
-      '<p>Antes de continuar, paga la obligación, vende edificios o hipoteca títulos. Si no tienes activos suficientes, declara quiebra. El servidor verificará la insolvencia.</p>'+
+      '<p>Antes de continuar, puedes vender títulos, liquidar edificios, hipotecar propiedades y pagar la deuda. Si no tienes activos suficientes, declara quiebra. El servidor verificará la insolvencia.</p>'+
       debtList(g)+'</div>';
   }
   if(p.kind==="RENT_DICE") {
@@ -441,33 +451,42 @@ function pendingPanel(g) {
   }
   if(p.kind==="BUILDING_SHORTAGE") {
     const requests=p.requests||{};
-    const interested=p.request_order??Object.keys(requests);
+    const orders=p.building_orders??(p.request_order??Object.keys(requests))
+      .map(id=>({player_id:id,position:requests[id]}));
     const stock=p.stock??(p.building_kind==="HOTEL"?g.bank.hotels:g.bank.houses);
-    const contested=interested.length>stock;
+    const contested=orders.length>stock;
     const contenderOptions=[];
-    for(const player of g.players.filter(x=>x.status==="ACTIVE"&&
-        !Object.prototype.hasOwnProperty.call(requests,x.id))) {
-      for(const prop of g.properties.filter(x=>x.type==="STREET"&&
-          x.owner_id===player.id && x.level<5 && !x.mortgaged &&
-          player.balance>=x.building_cost)) {
-        const group=g.properties.filter(x=>x.type==="STREET"&&x.group===prop.group);
+    for(const player of g.players.filter(x=>x.status==="ACTIVE")) {
+      const projected=g.properties.map(x=>({...x}));
+      const mine=orders.filter(x=>x.player_id===player.id);
+      let committed=0;
+      for(const request of mine){
+        const title=projected.find(x=>x.position===request.position);
+        if(title){committed+=title.building_cost;title.level++;}
+      }
+      if(mine.length>=stock)continue;
+      for(const prop of projected.filter(x=>x.type==="STREET"&&
+          x.owner_id===player.id&&x.level<5&&!x.mortgaged&&
+          player.balance>=committed+x.building_cost)) {
+        const group=projected.filter(x=>x.type==="STREET"&&x.group===prop.group);
         const levels=group.map(x=>x.level+(x.position===prop.position?1:0));
         if(!group.every(x=>x.owner_id===player.id&&!x.mortgaged) ||
            Math.max(...levels)-Math.min(...levels)>1)continue;
         if((prop.level===4?"HOTEL":"HOUSE")!==p.building_kind)continue;
-        if(prop.level===4 && group.some(x=>x.level<4))continue;
+        if(prop.level===4&&group.some(x=>x.level<4))continue;
         contenderOptions.push('<button class="secondary" data-cmd="building-request" '+
           'data-player="'+html(player.id)+'" data-pos="'+prop.position+'">'+
-          html(player.name)+' · '+html(prop.name)+'</button>');
+          html(player.name)+' · '+html(prop.name)+
+          (mine.length?' · pieza adicional':'')+'</button>');
       }
     }
-    return '<div class="action-box"><h2>Última '+
-      (p.building_kind==="HOTEL"?"plaza de hotel":"casa disponible")+'</h2>'+
-      '<p>Disponibles: '+stock+' · Solicitudes: '+interested.length+
-      '. El banquero debe preguntar quiénes quieren comprar antes de adjudicar edificios.</p>'+
+    return '<div class="action-box"><h2>Escasez de '+
+      (p.building_kind==="HOTEL"?"hoteles":"casas")+'</h2>'+
+      '<p>Disponibles: '+stock+' · Unidades solicitadas: '+orders.length+
+      '. Registra cada pieza solicitada, incluso varias por un mismo jugador.</p>'+
       '<p class="small muted">Solicitudes: '+
-      interested.map(id=>html(playerName(g,id))+' · '+
-        html(g.properties.find(prop=>prop.position===requests[id])?.name)).join("; ")+
+      orders.map(item=>html(playerName(g,item.player_id))+' · '+
+        html(g.properties.find(prop=>prop.position===item.position)?.name)).join("; ")+
       '</p>'+(contenderOptions.length?'<div class="list">'+contenderOptions.join("")+
         '</div>':'<p class="small muted">No hay más construcciones elegibles que solicitar.</p>')+
       '<button class="primary full" data-cmd="resolve-building-shortage">'+
@@ -625,7 +644,9 @@ function renderProperties() {
           '<button class="secondary" data-cmd="liquidate-group" data-pos="'+p.position+'">Liquidar grupo</button>':"")+
        (!p.mortgaged?'<button class="secondary" data-cmd="mortgage" data-pos="'+p.position+'">Hipotecar</button>':
           (!g.pending?'<button class="secondary" data-cmd="unmortgage" data-pos="'+p.position+'">Levantar hipoteca</button>':""))+
-       (!g.pending?'<button class="secondary" data-cmd="trade" data-pos="'+p.position+'">'+
+       ((!g.pending||(g.pending.kind==="DEBT" &&
+          g.debts.some(d=>d.id===g.pending.debt_id&&d.debtor_id===p.owner_id)))?
+          '<button class="secondary" data-cmd="trade" data-pos="'+p.position+'">'+
           (p.mortgaged?"Negociar título hipotecado":"Vender / negociar")+'</button>':"")+
        '</div>':"")+'</div></div></div>';
   }).join("");
@@ -941,7 +962,7 @@ document.addEventListener("click",async event=>{
       player_id:button.dataset.player,position:Number(button.dataset.pos)});
     else if(cmd==="resolve-building-shortage"){
       const pending=server.game?.pending;
-      const requests=Object.keys(pending?.requests||{});
+      const requests=pending?.building_orders??Object.keys(pending?.requests||{});
       const stock=pending?.stock??(pending?.building_kind==="HOTEL"?
         server.game?.bank.hotels:server.game?.bank.houses);
       const contested=requests.length>stock;
@@ -971,8 +992,22 @@ document.addEventListener("click",async event=>{
       player_id:button.dataset.player});
     else if(cmd==="pay-debt")await run("PAY_DEBT",{debt_id:button.dataset.id});
     else if(cmd==="bankruptcy") {
+      const obligations=server.game.debts.filter(d=>d.debtor_id===button.dataset.player);
+      const creditors=new Set(obligations.map(d=>d.creditor_id));
+      let acknowledged=false;
+      if(creditors.size>1){
+        const hasCash=server.game.players.find(p=>p.id===button.dataset.player)?.balance>0;
+        const ownsAssets=server.game.properties.some(p=>p.owner_id===button.dataset.player)||
+          server.game.held_cards.some(c=>c.player_id===button.dataset.player);
+        if(hasCash||ownsAssets)
+          throw new Error("Hay activos y acreedores distintos: no existe un reparto reglamentario verificado.");
+        acknowledged=confirm("No quedan bienes, efectivo ni cartas para distribuir. "+
+          "¿Todos los acreedores reconocen que sus respectivas deudas quedarán registradas como impagadas?");
+        if(!acknowledged)return;
+      }
       if(window.prompt("La quiebra es irreversible. Escribe QUIEBRA para confirmar:")!=="QUIEBRA")return;
-      await run("BANKRUPTCY",{player_id:button.dataset.player,confirmation:"QUIEBRA"});
+      await run("BANKRUPTCY",{player_id:button.dataset.player,confirmation:"QUIEBRA",
+        multiple_creditors_acknowledged:acknowledged});
     }
     else if(cmd==="jail-pay")await run("JAIL_PAY");
     else if(cmd==="jail-card")await run("JAIL_CARD");
@@ -1028,6 +1063,8 @@ document.addEventListener("click",async event=>{
       if(!/^\d+$/.test(amountText.trim()))throw new Error("Introduce el importe explícitamente.");
       const amount=Number(amountText);
       if(!Number.isSafeInteger(amount))throw new Error("Precio inválido");
+      if(server.game.pending?.kind==="DEBT"&&amount<1)
+        throw new Error("Para obtener liquidez durante una deuda, la venta debe aportar dinero.");
       const mortgage=prop.mortgaged?prop.mortgage:0;
       const interest=Math.ceil(mortgage*server.game.profile.mortgage_interest_percent/100);
       const lift=prop.mortgaged?confirm("El comprador pagará "+money(interest)+

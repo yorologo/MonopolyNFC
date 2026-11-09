@@ -179,24 +179,36 @@ posible al registrar participantes de una partida nueva.** Ver
 ## Bancarrota, subastas de piezas y negociaciones (DEMO)
 
 - Cuando la demanda potencial de casas u hoteles **puede superar las
-  existencias** (no solo al quedar una pieza), se inicia una verificación de
-  solicitudes. Desde **Partida**, otros interesados solicitan la pieza.
-  Si la demanda confirmada excede el inventario, se subastan las unidades
-  disponibles una por una, conservando el orden explícito de solicitudes.
+  existencias**, se abre un registro de solicitudes antes de adjudicar nada.
+  Desde **Partida**, cada jugador puede solicitar **varias piezas**
+  en ubicaciones concretas; el motor proyecta y valida la construcción
+  uniforme y los fondos. Si las unidades solicitadas exceden el inventario,
+  se subastan las piezas disponibles una por una. Las solicitudes conservan
+  su orden incluso cuando un jugador pide más de una unidad.
   Si no hay exceso, el banquero confirma las ventas individuales.
   El pago y el inventario solo cambian al adjudicar la pieza; los títulos
   permanecen con sus dueños. Se reutilizan el libro mayor y las subastas.
-- **Negociar un título hipotecado** está permitido sin construcciones en
-  el grupo: el comprador paga inmediatamente al banco el interés configurado
-  y puede optar por liquidar el capital en la misma operación. También se
-  admite transferir un título por importe cero con consentimiento de ambas
-  partes; el intercambio de múltiples títulos/cartas aún no está modelado.
+- **Vender un título para pagar una deuda** es posible: en **Títulos**,
+  el deudor puede vender una propiedad sin construcciones por un precio
+  positivo. Se exigen consentimiento bilateral, fondos y autorización NFC
+  del vendedor, comprador y etiqueta P cuando esté registrada. La deuda
+  **no desaparece**: después de entregar físicamente el título se paga
+  desde **Pagar**. No se permiten regalos durante una deuda.
+- **Negociar un título hipotecado** está permitido sin construcciones
+  en el grupo: el comprador paga inmediatamente el interés al banco y
+  puede levantar la hipoteca en el mismo commit. Fuera de deudas se
+  permiten transferencias por importe cero. No están implementados
+  intercambios compuestos con múltiples títulos y cartas.
 - Las cartas `PAY_EACH`/`COLLECT_EACH` del DEMO liquidan **un pago a la vez
   en orden de turno**, documentando cada transferencia, deuda y pago que ya
   no pueda efectuarse tras una quiebra. Una nueva acción explícita confirma
   cada pago posterior. Esto **no es una prelación oficial de acreedores**:
-  si una partida heredada tiene deudas paralelas ante distintos acreedores,
-  su liquidación sigue bloqueada, sin pérdidas silenciosas.
+  si una partida heredada tiene deudas paralelas ante distintos acreedores
+  **con activos que repartir**, su liquidación sigue bloqueada para evitar
+  asignaciones arbitrarias. Con **cero efectivo, cero títulos y cero cartas
+  retenidas**, la quiebra puede confirmarse explícitamente y registra
+  el importe impagado de **cada** acreedor. En modo NFC se exigen las
+  tarjetas de todos ellos.
 - Las cartas físicas para salir de la cárcel pueden transferirse o venderse
   entre jugadores con consentimiento, mediante el inventario ya existente.
   No se duplican ejemplares y en modo NFC se exigen ambas tarjetas J.
