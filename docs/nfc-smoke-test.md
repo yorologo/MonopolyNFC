@@ -1,4 +1,4 @@
-# Prueba física NFC — Fase 0
+# Prueba física NFC — diagnóstico independiente
 
 Esta prueba **no** emite tokens de jugador, modifica saldos ni cambia títulos.
 Los registros `MNPTEST:1:…` se usan exclusivamente para verificar NFC y se almacenan
@@ -7,8 +7,9 @@ de nuevo. No se envían al servidor.
 
 ## Procedimiento
 
-1. En el POCO con Termux, inicia la aplicación principal y ejecuta
-   `bash scripts/start_app.sh --port 8080` desde la raíz del repositorio.
+1. En el teléfono con Termux, inicia la aplicación principal desde el
+   checkout con `.venv/bin/monopoly-nfc serve --port 8080`, una vez instalada.
+   Si ya está activa, **no inicies un segundo servidor**.
 2. En Chrome del **mismo Android**, abre <http://localhost:8080/diagnostics/nfc>.
    Comprueba «Origen seguro: Sí» y «API Web NFC: Disponible». NFC debe estar
    encendido. Si la API no aparece, no se puede certificar compatibilidad.
@@ -29,6 +30,17 @@ de nuevo. No se envían al servidor.
 Si interrumpiste la escritura y no sabes si terminó, **primero intenta leer
 y verificar el token guardado**. No escribas de nuevo sobre una etiqueta con
 información. Si deseas iniciar otro token, usa una **nueva etiqueta vacía**.
+
+### Ensayo aislado sin banca (opcional)
+
+Si todavía no está instalada o inicializada la aplicación principal, la
+misma página NFC puede servirse únicamente en loopback con
+`python scripts/nfc_smoke_server.py --port 8081` desde el checkout.
+Abre `http://localhost:8081` en Chrome del mismo teléfono. Este servidor
+independiente es **solo de lectura HTTP**: no crea SQLite ni administra
+dinero, y la ruta de salud `/api/v1/health` pertenece exclusivamente al
+servidor principal. Los datos de prueba del navegador son distintos para
+cada origen/puerto.
 
 ## Interpretación
 
@@ -54,6 +66,8 @@ información. Si deseas iniciar otro token, usa una **nueva etiqueta vacía**.
 - Si aparece «NFC no compatible», revisa Chrome, NFC y permisos del SO;
   no lo sustituyas por simulación como prueba de hardware.
 
-El resto del sistema (Flask, SQLite y reglamento oficial) está **fuera del alcance
-de esta fase**. La guía de implementación continúa en la
-[especificación v2.0](especificacion_v2.md).
+Este diagnóstico también está integrado en la aplicación principal, pero
+**solo prueba eventos NFC de diagnóstico**. La salud de Flask/SQLite se verifica
+por separado en `/api/v1/health` y con `monopoly-nfc check`. Ninguna de
+estas comprobaciones certifica que la edición física del juego sea oficial.
+Consulta el [README](../README.md) para instalación y recuperación.

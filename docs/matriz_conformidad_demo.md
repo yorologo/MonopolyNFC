@@ -1,6 +1,6 @@
 # Matriz de conformidad DEMO y cierre de causas reincidentes
 
-**Versión de software:** 0.9.1 · **Rama:** develop · **Fecha:** 2026-11-08.
+**Versión de software:** 0.11.1 · **Rama:** develop · **Fecha:** 2026-11-09.
 **Ámbito:** `DEMO_US_CLASSIC` (`status=DRAFT`). Esta matriz **no**
 constituye certificación del Monopoly físico ni habilita `OFFICIAL_STRICT`.
 
@@ -69,6 +69,26 @@ No se introducen turnos máximos ficticios en el motor para satisfacer el QA.
 | UI/NFC | Precio mínimo e incremento del perfil | `tests/browser_e2e.py` | Inicio $1 y siguiente oferta $81 tras puja de $80, sin mínimo oculto del edificio |
 | UI/NFC | Varias unidades y rescate de deuda | `tests/browser_e2e.py` | Dos subastas consecutivas y venta J+J+P seguida de pago correcto |
 | UI/NFC | Carta única negociada e impuesto configurable | `tests/browser_e2e.py` | Doble lectura J y elección verificada en backend |
+
+## Mantenimiento y recuperación de instancia (0.11.1)
+
+La conformidad operativa exige distinguir el estado HTTP y la integridad del
+esquema de las pruebas económicas y de hardware. Las siguientes regresiones
+ejecutan SQLite **temporal** y no alteran la instancia del jugador.
+
+| Área | Evidencia automatizada | Condición para PASS |
+|---|---|---|
+| Bootstrap | `test_bootstrap.py`: `test_failed_bootstrap_does_not_publish_partial_db` | Nunca publicar una base parcial; reintento inicializa |
+| Salud | `test_bootstrap.py`: `test_incomplete_schema_never_reports_ready` | Tabla faltante provoca error y HTTP 503 |
+| Índices | `test_bootstrap.py`: `test_missing_index_never_reports_ready` | Índice necesario ausente rechaza check |
+| Migración atómica | `test_migration.py`: `test_failing_later_migration_keeps_original_schema` | Falla en staging; versión viva no cambia; backup existe |
+| Rollback de versión | `test_migration.py`: `test_rollback_backup_requires_compatible_software` | CLI nueva rechaza esquema viejo sin sobrescribir datos |
+| Backup incompleto | `test_restore.py`: `test_failed_backup_leaves_no_published_or_temporary_file` | Fallo no publica respaldo incompleto |
+| Restauración válida/corrupta | `test_restore.py` | Staging verificado; no sustituir una base válida por copia corrupta |
+| Paquete instalado | `test_distribution.py` | Wheel independiente conserva recursos, versión y datos |
+
+Los resultados solo cuentan como PASS cuando se ejecutan con código de salida
+cero y evidencia de las condiciones, no por la presencia de un test.
 
 ## Políticas reales y reglas DEMO
 

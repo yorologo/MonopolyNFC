@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import stat
 import sys
 
 from . import create_app
@@ -29,6 +30,8 @@ def exclusive_server_lock():
     except OSError as exc:
         raise DatabaseError("No se pudo abrir el bloqueo de la instancia") from exc
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+            raise DatabaseError("Archivo de bloqueo con permisos inseguros")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:

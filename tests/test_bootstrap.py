@@ -112,6 +112,44 @@ class BootstrapTests(unittest.TestCase):
             init_database(self.instance)
         self.assertEqual(external.read_bytes(), b"do not change")
 
+    def test_incomplete_schema_never_reports_ready(self):
+        init_database(self.instance)
+        conn = sqlite3.connect(self.instance / DATABASE_NAME)
+        try:
+            conn.execute("DROP TABLE audit_log")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(DatabaseError, "Estructura SQLite incompatible"):
+            check_database(self.instance)
+        app = create_app({"TESTING": True, "INSTANCE_PATH": self.instance})
+        response = app.test_client().get("/api/v1/health")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json["status"], "unavailable")
+
+    def test_missing_index_never_reports_ready(self):
+        init_database(self.instance)
+        conn = sqlite3.connect(self.instance / DATABASE_NAME)
+        try:
+            conn.execute("DROP INDEX one_unfinished_game")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(DatabaseError, "Estructura SQLite incompatible"):
+            check_database(self.instance)
+
+    def test_failed_bootstrap_does_not_publish_partial_db(self):
+        from unittest.mock import patch
+        from monopoly_nfc import db
+        migrations = db._migrations()
+        broken = [migrations[0], (2, "0" * 64, "THIS IS INVALID SQL;")]
+        with patch.object(db, "_migrations", return_value=broken):
+            with self.assertRaises(DatabaseError):
+                init_database(self.instance)
+        self.assertFalse((self.instance / DATABASE_NAME).exists())
+        self.assertEqual(list(self.instance.glob("init-staging-*")), [])
+        self.assertEqual(init_database(self.instance)["schema_version"], 4)
+
     def test_api_read_only_and_health(self):
         init_database(self.instance)
         app = create_app({"TESTING": True, "INSTANCE_PATH": self.instance})

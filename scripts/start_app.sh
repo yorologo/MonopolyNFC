@@ -2,7 +2,8 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
 cd "$ROOT"
-if [ -x .venv/bin/python ]; then
-  exec .venv/bin/python scripts/manage.py serve "$@"
+if [ ! -x .venv/bin/monopoly-nfc ]; then
+  printf '%s\n' 'MonopolyNFC: entorno no instalado. Ejecuta python -m venv .venv y .venv/bin/python -m pip install -e .' >&2
+  exit 1
 fi
-exec python scripts/manage.py serve "$@"
+exec .venv/bin/monopoly-nfc serve "$@"

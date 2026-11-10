@@ -50,6 +50,16 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(get_game(self.game["id"],self.instance)["state_version"],before)
         self.assertEqual(check_database(self.instance)["sqlite_integrity"],"ok")
 
+    def test_failed_backup_leaves_no_published_or_temporary_file(self):
+        from unittest.mock import patch
+        from monopoly_nfc import db
+        with patch.object(db, "connect", side_effect=DatabaseError("E/S simulada")):
+            with self.assertRaises(DatabaseError):
+                db._snapshot(self.instance)
+        self.assertEqual(list(self.instance.glob("backup-*.sqlite3")), [])
+        self.assertEqual(list(self.instance.glob("backup-staging-*")), [])
+        self.assertEqual(check_database(self.instance)["sqlite_integrity"], "ok")
+
     def test_path_traversal_is_rejected(self):
         with self.assertRaises(DatabaseError):
             restore_database("../../not-allowed.sqlite3",self.instance)

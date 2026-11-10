@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import fcntl
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import secrets
 import sqlite3
 import stat
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -91,6 +93,49 @@ def connect(instance: Path = DEFAULT_INSTANCE, *, readonly: bool = False) -> sql
         raise
 
 
+def _schema_objects(conn: sqlite3.Connection) -> dict[str, tuple]:
+    """Estructura observable de SQLite, sin duplicar declaraciones SQL."""
+    objects = {}
+    rows = conn.execute(
+        "SELECT type, name, tbl_name FROM sqlite_schema "
+        "WHERE type IN ('table','index','trigger','view') "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    )
+    for kind, name, parent in rows:
+        quoted = '"' + name.replace('"', '""') + '"'
+        if kind == "table":
+            details = (
+                tuple(tuple(row) for row in conn.execute(f"PRAGMA table_xinfo({quoted})")),
+                tuple(tuple(row) for row in conn.execute(f"PRAGMA foreign_key_list({quoted})")),
+                tuple(tuple(row) for row in conn.execute(f"PRAGMA index_list({quoted})")),
+            )
+        elif kind == "index":
+            details = (tuple(tuple(row) for row in conn.execute(f"PRAGMA index_xinfo({quoted})")),)
+        else:
+            details = ()
+        objects[name] = (kind, parent, details)
+    return objects
+
+
+@lru_cache(maxsize=1)
+def _expected_schema() -> dict[str, tuple]:
+    """Derivar el contrato del conjunto de migraciones versionadas."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        for version, checksum, sql in _migrations():
+            _apply(conn, version, checksum, sql)
+        return _schema_objects(conn)
+    finally:
+        conn.close()
+
+
+def _check_schema(conn: sqlite3.Connection) -> None:
+    observed = _schema_objects(conn)
+    for name, expected in _expected_schema().items():
+        if observed.get(name) != expected:
+            raise DatabaseError(f"Estructura SQLite incompatible: {name}")
+
+
 def _check_history(conn: sqlite3.Connection, *, allow_prefix: bool) -> tuple[int, list[tuple[int, str, str]]]:
     if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise DatabaseError("Integridad SQLite no válida")
@@ -112,6 +157,8 @@ def _check_history(conn: sqlite3.Connection, *, allow_prefix: bool) -> tuple[int
         raise DatabaseError("Migraciones pendientes: ejecuta upgrade-db")
     if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
         raise DatabaseError("SQLite no utiliza WAL")
+    if version == len(expected):
+        _check_schema(conn)
     return version, expected
 
 
@@ -144,31 +191,71 @@ def _apply(conn: sqlite3.Connection, version: int, checksum: str, sql: str) -> N
         raise
 
 
+def _cleanup_staging(path: Path) -> None:
+    """Eliminar únicamente archivos temporales exclusivos de esta operación."""
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
 def init_database(instance: Path = DEFAULT_INSTANCE) -> dict[str, object]:
-    """Crear solamente si no existe; nunca borrar ni migrar implícitamente."""
+    """Crear una base validada y publicarla sin sobrescribir una existente."""
     instance = Path(instance)
-    if not instance.exists():
-        instance.mkdir(mode=0o700, parents=False)
-    path = _db_path(instance)
-    if path.exists():
-        return check_database(instance)
-    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, 0o600)
-    os.close(fd)
-    conn = connect(instance)
     try:
-        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
-        if mode.lower() != "wal":
-            raise DatabaseError("No se pudo habilitar WAL")
-        for version, checksum, sql in _migrations():
-            _apply(conn, version, checksum, sql)
-    except (sqlite3.Error, OSError) as exc:
-        raise DatabaseError("No se pudo inicializar SQLite") from exc
-    finally:
-        conn.close()
-    return check_database(instance)
+        if not instance.exists():
+            instance.mkdir(mode=0o700, parents=False)
+        path = _db_path(instance)
+        if path.exists():
+            return check_database(instance)
+
+        lock_path = instance / "server.lock"
+        if lock_path.is_symlink():
+            raise DatabaseError("Archivo de bloqueo inseguro")
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR
+                          | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            if (not stat.S_ISREG(os.fstat(lock_fd).st_mode)
+                    or stat.S_IMODE(os.fstat(lock_fd).st_mode) & 0o077):
+                raise DatabaseError("Permisos inseguros del bloqueo")
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise DatabaseError("Instancia ocupada durante inicialización") from exc
+            if path.exists():
+                return check_database(instance)
+            return _initialize_new_database(instance, path)
+        finally:
+            os.close(lock_fd)
+    except (OSError, sqlite3.Error) as exc:
+        raise DatabaseError("No se pudo inicializar SQLite de forma segura") from exc
+
+
+def _initialize_new_database(instance: Path, path: Path) -> dict[str, object]:
+    staging = instance / ("init-staging-" + secrets.token_hex(8) + ".sqlite3")
+    try:
+        fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_RDWR
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+        try:
+            conn = sqlite3.connect(staging, isolation_level=None)
+            try:
+                conn.execute("PRAGMA foreign_keys=ON")
+                if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() != "wal":
+                    raise DatabaseError("No se pudo habilitar WAL")
+                for version, checksum, sql in _migrations():
+                    _apply(conn, version, checksum, sql)
+                _check_history(conn, allow_prefix=False)
+            finally:
+                conn.close()
+            # El bloqueo server.lock protege frente a inicializaciones
+            # concurrentes; replace publica una base completamente validada.
+            if any(Path(str(staging) + suffix).exists() for suffix in ("-wal", "-shm")):
+                raise DatabaseError("Archivos SQLite temporales aún abiertos")
+            os.replace(staging, path)
+        finally:
+            _cleanup_staging(staging)
+        return check_database(instance)
+    except (OSError, sqlite3.Error) as exc:
+        raise DatabaseError("No se pudo inicializar SQLite de forma segura") from exc
 
 
 def backup_database(instance: Path = DEFAULT_INSTANCE) -> Path:
@@ -179,25 +266,76 @@ def backup_database(instance: Path = DEFAULT_INSTANCE) -> Path:
 
 
 def _snapshot(instance: Path) -> Path:
+    """Respaldar, verificar y publicar solamente una copia completa."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    destination = instance / f"backup-{stamp}-{secrets.token_hex(4)}.sqlite3"
-    fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-    os.close(fd)
-    src = connect(instance, readonly=True)
-    target = sqlite3.connect(str(destination))
+    destination = instance / f"backup-{stamp}-{secrets.token_hex(8)}.sqlite3"
+    staging = instance / ("backup-staging-" + secrets.token_hex(8) + ".sqlite3")
     try:
-        src.backup(target)
-        if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise DatabaseError("Backup no superó integridad SQLite")
-        target.commit()
+        fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_RDWR
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+        src = None
+        target = None
+        try:
+            src = connect(instance, readonly=True)
+            target = sqlite3.connect(staging)
+            src.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise DatabaseError("Backup no superó integridad SQLite")
+            _check_history(target, allow_prefix=True)
+            target.commit()
+        finally:
+            if target is not None:
+                target.close()
+            if src is not None:
+                src.close()
+        if any(Path(str(staging) + suffix).exists() for suffix in ("-wal", "-shm")):
+            raise DatabaseError("Backup temporal todavía abierto")
+        # Evitar que una copia a medio escribir tenga nombre de respaldo.
+        os.replace(staging, destination)
+        return destination
+    except (OSError, sqlite3.Error) as exc:
+        raise DatabaseError("No se pudo crear un respaldo verificado") from exc
     finally:
-        target.close()
-        src.close()
-    return destination
+        _cleanup_staging(staging)
+
+
+def _copy_into_staging(source: Path, staging: Path) -> None:
+    """SQLite backup API: copiar sin leer directamente archivos WAL."""
+    fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_RDWR
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+    original = None
+    prepared = None
+    try:
+        original = sqlite3.connect(
+            "file:" + quote(str(source), safe="/") + "?mode=ro", uri=True)
+        prepared = sqlite3.connect(staging)
+        original.backup(prepared)
+        prepared.commit()
+    finally:
+        if prepared is not None:
+            prepared.close()
+        if original is not None:
+            original.close()
+
+
+def _offline_checkpoint(instance: Path) -> None:
+    """No sustituir SQLite mientras quede un lector/escritor con WAL abierto."""
+    path = instance / DATABASE_NAME
+    conn = connect(instance)
+    try:
+        result = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if result[0] != 0:
+            raise DatabaseError("SQLite ocupada: detén el servidor")
+    finally:
+        conn.close()
+    if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm")):
+        raise DatabaseError("SQLite tiene conexiones abiertas o archivos WAL activos")
 
 
 def upgrade_database(instance: Path = DEFAULT_INSTANCE) -> dict[str, object]:
-    """Migrar explícitamente desde un esquema histórico íntegro, con backup."""
+    """Migración offline: respaldo previo, staging y publicación única."""
     instance = Path(instance)
     if not _db_path(instance).exists():
         raise DatabaseError("Base no inicializada; ejecuta init-db")
@@ -208,34 +346,40 @@ def upgrade_database(instance: Path = DEFAULT_INSTANCE) -> dict[str, object]:
         conn.close()
     if version == len(migrations):
         return check_database(instance)
-    # No reemplazar ni copiar el .sqlite3-WAL en vivo.
+
     backup_path = _snapshot(instance)
-    conn = connect(instance)
+    staging = instance / ("upgrade-staging-" + secrets.token_hex(8) + ".sqlite3")
     try:
-        observed, _ = _check_history(conn, allow_prefix=True)
-        if observed != version:
-            raise DatabaseError("La base cambió mientras se respaldaba")
-        for number, checksum, sql in migrations[version:]:
-            _apply(conn, number, checksum, sql)
-    except sqlite3.Error as exc:
+        _copy_into_staging(backup_path, staging)
+        conn = sqlite3.connect(staging, isolation_level=None)
+        try:
+            observed, _ = _check_history(conn, allow_prefix=True)
+            if observed != version:
+                raise DatabaseError("El respaldo usa una versión inesperada")
+            for number, checksum, sql in migrations[version:]:
+                _apply(conn, number, checksum, sql)
+            _check_history(conn, allow_prefix=False)
+        finally:
+            conn.close()
+        if any(Path(str(staging) + suffix).exists() for suffix in ("-wal", "-shm")):
+            raise DatabaseError("Migración temporal todavía abierta")
+        _offline_checkpoint(instance)
+        os.replace(staging, instance / DATABASE_NAME)
+        result = check_database(instance)
+        result["backup_created"] = backup_path.name
+        return result
+    except (OSError, sqlite3.Error) as exc:
         raise DatabaseError("Migración falló; el backup permanece intacto") from exc
     finally:
-        conn.close()
-    result = check_database(instance)
-    result["backup_created"] = backup_path.name
-    return result
+        _cleanup_staging(staging)
 
 
 def restore_database(backup_name: str, instance: Path = DEFAULT_INSTANCE) -> dict[str, object]:
-    """Restauración OFFLINE exclusivamente: validar staging antes de reemplazar.
-
-    El ejecutable administra el lock del servidor. No llamar desde una ruta
-    HTTP activa. Las conexiones SQLite del servidor deben estar cerradas.
-    """
+    """Restauración offline: comprobar staging y preservar estado anterior."""
     instance = Path(instance)
     path = _db_path(instance)
     if (not isinstance(backup_name, str)
-            or not re.fullmatch(r"backup-[0-9TZ-]+-[0-9a-f]{8}\.sqlite3", backup_name)):
+            or not re.fullmatch(r"backup-[0-9TZ-]+-(?:[0-9a-f]{8}|[0-9a-f]{16})\.sqlite3", backup_name)):
         raise DatabaseError("Nombre de backup no permitido")
     source = instance / backup_name
     if source.is_symlink() or not source.is_file():
@@ -243,52 +387,33 @@ def restore_database(backup_name: str, instance: Path = DEFAULT_INSTANCE) -> dic
     if stat.S_IMODE(source.stat().st_mode) & 0o077:
         raise DatabaseError("Backup con permisos inseguros")
     current = check_database(instance)
-
-    # Materializar una segunda copia en staging, nunca usar el origen como BD viva.
     staging = instance / ("restore-staging-" + secrets.token_hex(8) + ".sqlite3")
-    fd = os.open(staging, os.O_EXCL | os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
     try:
-        original = sqlite3.connect("file:"+quote(str(source),safe="/")+"?mode=ro",uri=True)
-        prepared = sqlite3.connect(str(staging))
-        try:
-            original.backup(prepared)
-            prepared.commit()
-        finally:
-            prepared.close()
-            original.close()
-        check = sqlite3.connect(str(staging),isolation_level=None)
-        check.row_factory=sqlite3.Row
+        _copy_into_staging(source, staging)
+        check = sqlite3.connect(staging, isolation_level=None)
+        check.row_factory = sqlite3.Row
         try:
             check.execute("PRAGMA foreign_keys=ON")
-            version,_=_check_history(check,allow_prefix=False)
+            version, _ = _check_history(check, allow_prefix=False)
             if version != current["schema_version"]:
-                raise DatabaseError("La copia usa un esquema diferente")
+                raise DatabaseError("La copia usa un esquema diferente; "
+                                    "recupera también la versión compatible del software")
             from .engine import _check_invariants, _game
             for row in check.execute("SELECT id FROM games"):
-                _check_invariants(check,_game(check,row["id"]))
+                _check_invariants(check, _game(check, row["id"]))
         except Exception as exc:
-            raise DatabaseError("Backup rechazado en staging: "+str(exc)) from exc
+            raise DatabaseError("Backup rechazado en staging: " + str(exc)) from exc
         finally:
             check.close()
+        if any(Path(str(staging) + suffix).exists() for suffix in ("-wal", "-shm")):
+            raise DatabaseError("Restauración temporal todavía abierta")
         prior = _snapshot(instance)
-        # Comprobar que no quedan escritores activos; el servicio mantiene
-        # el file-lock externo durante su vida útil y debe estar parado.
-        dbconn = connect(instance)
-        try:
-            checkpoint = dbconn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            if checkpoint[0] != 0:
-                raise DatabaseError("SQLite ocupada: detén el servidor antes de restaurar")
-        finally:
-            dbconn.close()
-        os.replace(staging,path)
-        for suffix in ("-wal","-shm"):
-            leftover=Path(str(path)+suffix)
-            if leftover.exists():
-                leftover.unlink()
+        _offline_checkpoint(instance)
+        os.replace(staging, path)
         check_database(instance)
-        return {"restored":backup_name, "previous_backup":prior.name,
-                "schema_version":version, "status":"verified"}
+        return {"restored": backup_name, "previous_backup": prior.name,
+                "schema_version": version, "status": "verified"}
+    except (OSError, sqlite3.Error) as exc:
+        raise DatabaseError("Restauración falló; comprueba la instancia y su respaldo") from exc
     finally:
-        if staging.exists():
-            staging.unlink()
+        _cleanup_staging(staging)

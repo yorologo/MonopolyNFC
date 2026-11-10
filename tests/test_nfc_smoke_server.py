@@ -62,10 +62,11 @@ class SmokeServerTests(unittest.TestCase):
         status, _, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
-        self.assertIn("Fase 1 · Base implementada", page)
-        self.assertIn("Herramienta NFC desarrollada durante la Fase 0", page)
-        self.assertIn("http://localhost:8081/api/v1/health", page)
-        self.assertIn("las partidas todavía no están implementadas", page)
+        self.assertIn("Diagnóstico NFC independiente", page)
+        self.assertIn('href="/api/v1/health"', page)
+        self.assertIn("sin modificar partidas, saldos ni títulos", page)
+        self.assertNotIn("localhost:8081", page)
+        self.assertNotIn("las partidas todavía no están implementadas", page)
 
     def test_unknown_file_and_traversal_not_served(self):
         for path in ("/../.git/config", "/README.md", "/data.sqlite", "/missing"):

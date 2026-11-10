@@ -1,4 +1,14 @@
 # Monopoly NFC — Especificación funcional, reglamentaria y técnica integral
+> **DOCUMENTO HISTÓRICO (7 de noviembre de 2026).** Esta especificación
+> se redactó **antes** de la implementación de MonopolyNFC. Sus árboles de
+> archivos, comandos de instalación, Tailwind y afirmaciones de que «no existe
+> código» describen aquella fase y **no son instrucciones vigentes**.
+> La implementación actual usa Flask + Waitress + SQLite + CSS propio, con
+> `pyproject.toml`, la CLI `monopoly-nfc` y un perfil `DEMO_ONLY`.
+> Para operar usa [README](../README.md), para limitaciones vigentes
+> [estado de implementación](estado_implementacion.md) y para verificación
+> [matriz de conformidad](matriz_conformidad_demo.md).
+>
 
 > **Versión:** 2.0 · **Revisión:** 7 de noviembre de 2026 · **Idioma:** es-MX  
 > **Origen:** revisión crítica de `Monopoly_NFC_Especificacion_Tecnica.md` (v1.0).  

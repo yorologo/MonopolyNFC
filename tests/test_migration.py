@@ -132,6 +132,33 @@ class MigrationTests(unittest.TestCase):
         finally:conn.close()
         self.assertTrue(list(self.instance.glob("backup-*.sqlite3")))
 
+    def test_failing_later_migration_keeps_original_schema(self):
+        from unittest.mock import patch
+        from monopoly_nfc import db
+        migrations = db._migrations()
+        broken = [migrations[0], migrations[1],
+                  (3, "0" * 64, "THIS IS INVALID SQL;"), migrations[3]]
+        with patch.object(db, "_migrations", return_value=broken):
+            with self.assertRaises(DatabaseError):
+                upgrade_database(self.instance)
+        conn = sqlite3.connect(self.instance / "monopoly.sqlite3")
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='games'").fetchone())
+        finally:
+            conn.close()
+        self.assertEqual(list(self.instance.glob("upgrade-staging-*")), [])
+        self.assertEqual(len(list(self.instance.glob("backup-*.sqlite3"))), 1)
+        self.assertEqual(upgrade_database(self.instance)["schema_version"], 4)
+
+    def test_rollback_backup_requires_compatible_software(self):
+        result = upgrade_database(self.instance)
+        from monopoly_nfc.db import restore_database
+        with self.assertRaisesRegex(DatabaseError, "Migraciones pendientes|esquema diferente"):
+            restore_database(result["backup_created"], self.instance)
+        self.assertEqual(check_database(self.instance)["schema_version"], 4)
+
     def test_tampered_legacy_checksum_never_migrates(self):
         path=self.instance/"monopoly.sqlite3"
         conn=sqlite3.connect(path)

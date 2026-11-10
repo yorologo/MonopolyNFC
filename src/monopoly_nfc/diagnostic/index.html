@@ -11,9 +11,9 @@
 <body>
   <main>
     <header>
-      <p class="eyebrow">MonopolyNFC / Fase 1 · Base implementada</p>
+      <p class="eyebrow">MonopolyNFC / Diagnóstico NFC independiente</p>
       <h1>Diagnóstico de Web NFC</h1>
-      <p>Herramienta NFC desarrollada durante la Fase 0. La Fase 1 ya incorporó Flask y SQLite; puedes <a href="http://localhost:8081/api/v1/health">consultar el estado de la base local</a>. <strong>La banca y las partidas todavía no están implementadas; no se mueve dinero.</strong></p>
+      <p>Esta herramienta verifica escritura y relectura NDEF, sin modificar partidas, saldos ni títulos. La aplicación principal incluye una <a href="/api/v1/health">comprobación de salud de software</a>; únicamente funciona si abriste el diagnóstico desde el servidor MonopolyNFC. <strong>Un resultado NFC no acredita el reglamento ni la identidad criptográfica de una tarjeta.</strong></p>
     </header>
 
     <section aria-labelledby="compat-heading">
